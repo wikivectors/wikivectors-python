@@ -1,0 +1,177 @@
+"""A small client for the WikiVectors API. Standard library only."""
+
+import json
+import os
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+DEFAULT_BASE_URL = "https://wikivectors.com"
+
+
+class WikiVectorsError(Exception):
+    """The API said no. status is the HTTP code; code, message and request_id come from the error body."""
+
+    def __init__(self, status, code, message, request_id=None):
+        self.status, self.code, self.message, self.request_id = status, code, message, request_id
+        text = f"{status} {code}: {message}"
+        if request_id:
+            text += f" (request {request_id})"
+        super().__init__(text)
+
+
+class WikiVectors:
+    """One client per key. Every method returns the API's JSON as plain dicts and lists.
+
+    api_key defaults to the WIKIVECTORS_KEY environment variable.
+    """
+
+    def __init__(self, api_key=None, base_url=DEFAULT_BASE_URL, timeout=30):
+        self.api_key = api_key or os.environ.get("WIKIVECTORS_KEY", "")
+        if not self.api_key:
+            raise ValueError("Pass api_key or set WIKIVECTORS_KEY. Get a free key at https://wikivectors.com/account")
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+
+    # --- endpoints -------------------------------------------------------
+
+    def search(self, query, limit=None):
+        """Best-matching paragraphs, best first (POST /v1/search). Returns the results list."""
+        return self._request("POST", "/v1/search", _drop_none({"query": query, "limit": limit}))["results"]
+
+    def answer(self, query, options=None):
+        """A short answer that cites its paragraphs, or answered=False (POST /v1/answer)."""
+        return self._request("POST", "/v1/answer", _drop_none({"query": query, "options": options}))
+
+    def pages(self, titles, full=False):
+        """Pages by title, one string or a list (POST /v1/pages). Returns the pages list.
+
+        Each page has its opening paragraph as text. full=True (1-5 titles) also gives
+        sections and passages: every paragraph in page order, with its section.
+        """
+        if isinstance(titles, str):
+            titles = [titles]
+        body = {"titles": list(titles)}
+        if full:
+            body["full"] = True
+        return self._request("POST", "/v1/pages", body)["pages"]
+
+    def facts(self, title):
+        """A page's infobox as structured facts (GET /v1/pages/{title}/facts)."""
+        return self._request("GET", "/v1/pages/" + urllib.parse.quote(title, safe="") + "/facts")
+
+    def identify(self, name, hint=None, kind=None):
+        """Which page a name means, e.g. ("Michael Jordan", hint="professor") (POST /v1/identify)."""
+        return self._request("POST", "/v1/identify", _drop_none({"name": name, "hint": hint, "kind": kind}))
+
+    def similar(self, title=None, passage_id=None, limit=None):
+        """Pages most like a page or a paragraph, by meaning (POST /v1/similar).
+
+        Pass a title or a passage_id (from search). Returns {"source", "results", ...};
+        results hold the closest paragraph of each similar page, best first.
+        """
+        if (title is None) == (passage_id is None):
+            raise ValueError("Pass title or passage_id (one of them).")
+        return self._request("POST", "/v1/similar", _drop_none({"title": title, "passage_id": passage_id, "limit": limit}))
+
+    def titles(self, prefix=None, pattern=None, sort=None, limit=None, offset=None):
+        """Page titles by their start or a pattern (GET /v1/titles)."""
+        return self._request("GET", "/v1/titles", params=_drop_none(
+            {"prefix": prefix, "pattern": pattern, "sort": sort, "limit": limit, "offset": offset}))
+
+    def changes(self, pages=None, prefix=None, pattern=None, since=None, after=None, limit=None):
+        """Recent edits we have loaded (GET /v1/changes). Pass next_after back as after to page on."""
+        if pages is not None and not isinstance(pages, str):
+            pages = "|".join(pages)
+        return self._request("GET", "/v1/changes", params=_drop_none(
+            {"pages": pages, "prefix": prefix, "pattern": pattern, "since": since, "after": after, "limit": limit}))
+
+    def watch(self, callback_url, page=None, prefix=None, pattern=None):
+        """Get a POST to callback_url when a page (or a family of pages) changes (POST /v1/watches)."""
+        return self._request("POST", "/v1/watches", _drop_none(
+            {"page": page, "prefix": prefix, "pattern": pattern, "callback_url": callback_url}))
+
+    def watches(self):
+        """Your watches (GET /v1/watches)."""
+        return self._request("GET", "/v1/watches")
+
+    def unwatch(self, watch_id):
+        """Stop a watch (DELETE /v1/watches/{id})."""
+        return self._request("DELETE", f"/v1/watches/{int(watch_id)}")
+
+    # --- plumbing --------------------------------------------------------
+
+    def _request(self, method, path, body=None, params=None):
+        url = self.base_url + path
+        if params:
+            url += "?" + urllib.parse.urlencode(params)
+        return _call(method, url, body, self.timeout, api_key=self.api_key)[1]
+
+
+def request_key(email, app, on_code=None, base_url=DEFAULT_BASE_URL, wait=900, timeout=30, sleep=time.sleep):
+    """Get a key for a person without them copying one: we email them a code and an Approve button.
+
+    Shows the code (on_code(code, message), default: print the message), waits
+    until they approve, and returns the new key. Raises WikiVectorsError with
+    code "denied", "expired" or "timeout" if no key comes. No key is needed to ask.
+
+        key = request_key("ada@example.com", "My Notebook")
+        wv = WikiVectors(api_key=key)
+    """
+    base_url = base_url.rstrip("/")
+    start = _call("POST", base_url + "/v1/keys/agent", {"email": email, "app": app}, timeout)[1]
+    if on_code is None:
+        print(start.get("message") or f"Check your email and approve code {start['code']}.")
+    else:
+        on_code(start["code"], start.get("message", ""))
+    interval = start.get("interval") or 5
+    poll = base_url + "/v1/keys/agent/" + urllib.parse.quote(start["request"], safe="")
+    waited = 0
+    while True:
+        sleep(interval)
+        waited += interval
+        status, res = _call("GET", poll, None, timeout, raw=True)
+        state = (res or {}).get("status")
+        if state == "approved" and res.get("key"):
+            return res["key"]
+        if state != "pending":
+            raise WikiVectorsError(status, state or "http_error", (res or {}).get("message") or "No key was made.")
+        if waited >= wait:
+            raise WikiVectorsError(408, "timeout", f"No approval after {waited} seconds. Ask again with request_key.")
+
+
+def _call(method, url, body, timeout, api_key=None, raw=False):
+    """One HTTP call. Returns (status, json). Errors raise WikiVectorsError, unless raw: then (status, body) comes back."""
+    from . import __version__
+
+    headers = {"Accept": "application/json", "User-Agent": f"wikivectors-python/{__version__}"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read() or b"null")
+    except urllib.error.HTTPError as e:
+        text = e.read()
+        e.close()
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+        if raw and isinstance(parsed, dict):
+            return e.code, parsed
+        err = (parsed.get("error") if isinstance(parsed, dict) else None) or {}
+        raise WikiVectorsError(
+            e.code, err.get("code", "http_error"),
+            err.get("message") or text.decode("utf-8", "replace")[:200] or e.reason,
+            err.get("request_id"),
+        ) from None
+
+
+def _drop_none(d):
+    return {k: v for k, v in d.items() if v is not None}

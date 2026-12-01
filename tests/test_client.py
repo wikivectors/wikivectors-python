@@ -1,0 +1,204 @@
+"""Tests for the WikiVectors Python client, against a fake API on localhost."""
+
+import json
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlparse
+
+import wikivectors
+from wikivectors import WikiVectors, WikiVectorsError
+
+PASSAGE = {
+    "passage_id": 7,
+    "title": "2026 FIFA World Cup",
+    "text": "Spain won the final.",
+    "url": "https://en.wikipedia.org/wiki/2026_FIFA_World_Cup",
+    "permalink": "https://en.wikipedia.org/w/index.php?oldid=1",
+    "revision_id": 1,
+    "attribution": "Wikipedia, CC BY-SA 4.0",
+    "score": 0.9,
+}
+
+
+class Fake(BaseHTTPRequestHandler):
+    calls = []
+
+    def log_message(self, *a):
+        pass
+
+    def _reply(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _record(self, body=None):
+        u = urlparse(self.path)
+        Fake.calls.append({
+            "method": self.command,
+            "path": u.path,
+            "query": {k: v[0] for k, v in parse_qs(u.query).items()},
+            "auth": self.headers.get("Authorization"),
+            "ua": self.headers.get("User-Agent"),
+            "body": body,
+        })
+        return u.path
+
+    def do_GET(self):
+        path = self._record()
+        if path.endswith("/facts"):
+            self._reply(200, {"title": "Ada Lovelace", "status": "ok", "infobox": {"born": "1815"}})
+        elif path == "/v1/changes":
+            self._reply(200, {"changes": [], "next_after": 5})
+        elif path == "/v1/titles":
+            self._reply(200, {"titles": ["2025 in film"]})
+        elif path == "/v1/watches":
+            self._reply(200, {"watches": []})
+        else:
+            self._reply(404, {"error": {"code": "not_found", "message": "no", "request_id": "r1"}})
+
+    def do_DELETE(self):
+        self._record()
+        self._reply(200, {"deleted": True})
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", 0))
+        body = json.loads(self.rfile.read(n) or b"{}")
+        path = self._record(body)
+        if self.headers.get("Authorization") == "Bearer bad":
+            self._reply(401, {"error": {"code": "invalid_api_key", "message": "That key is not valid.", "request_id": "r2"}})
+        elif path == "/v1/search":
+            self._reply(200, {"results": [PASSAGE]})
+        elif path == "/v1/answer":
+            self._reply(200, {"answer": "Spain", "answered": True, "sources": [PASSAGE]})
+        elif path == "/v1/pages":
+            self._reply(200, {"pages": [{"title": t} for t in body["titles"]]})
+        elif path == "/v1/identify":
+            self._reply(200, {"match": {"title": "Michael I. Jordan"}, "sure": True})
+        elif path == "/v1/similar":
+            self._reply(200, {"source": {"title": "Ada Lovelace"}, "results": [PASSAGE]})
+        elif path == "/v1/watches":
+            self._reply(200, {"id": 3})
+        else:
+            self._reply(500, "not json")
+
+
+class ClientTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = HTTPServer(("127.0.0.1", 0), Fake)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def setUp(self):
+        Fake.calls.clear()
+        self.wv = WikiVectors(api_key="wv_live_test", base_url=self.base)
+
+    def last(self):
+        return Fake.calls[-1]
+
+    def test_search_sends_key_query_and_limit(self):
+        out = self.wv.search("who won the 2026 World Cup", limit=3)
+        self.assertEqual(out[0]["title"], "2026 FIFA World Cup")
+        c = self.last()
+        self.assertEqual(c["path"], "/v1/search")
+        self.assertEqual(c["auth"], "Bearer wv_live_test")
+        self.assertEqual(c["body"], {"query": "who won the 2026 World Cup", "limit": 3})
+        self.assertIn("wikivectors-python/", c["ua"])
+
+    def test_search_without_limit_leaves_it_out(self):
+        self.wv.search("x")
+        self.assertEqual(self.last()["body"], {"query": "x"})
+
+    def test_answer_with_and_without_options(self):
+        self.assertEqual(self.wv.answer("who won")["answer"], "Spain")
+        self.assertEqual(self.last()["body"], {"query": "who won"})
+        self.wv.answer("who won", options=["Spain", "Argentina"])
+        self.assertEqual(self.last()["body"], {"query": "who won", "options": ["Spain", "Argentina"]})
+
+    def test_pages_accepts_one_title_or_many(self):
+        self.assertEqual(self.wv.pages("Ada Lovelace"), [{"title": "Ada Lovelace"}])
+        self.assertEqual(self.last()["body"], {"titles": ["Ada Lovelace"]})
+        self.wv.pages(["A", "B"])
+        self.assertEqual(self.last()["body"], {"titles": ["A", "B"]})
+        self.wv.pages("A", full=True)
+        self.assertEqual(self.last()["body"], {"titles": ["A"], "full": True})
+
+    def test_facts_quotes_the_title_in_the_path(self):
+        self.assertEqual(self.wv.facts("AC/DC (band)")["infobox"], {"born": "1815"})
+        self.assertEqual(self.last()["path"], "/v1/pages/AC%2FDC%20%28band%29/facts")
+
+    def test_similar_by_title_or_passage(self):
+        out = self.wv.similar("Ada Lovelace", limit=5)
+        self.assertEqual(out["source"]["title"], "Ada Lovelace")
+        self.assertEqual(out["results"][0]["title"], "2026 FIFA World Cup")
+        self.assertEqual(self.last()["path"], "/v1/similar")
+        self.assertEqual(self.last()["body"], {"title": "Ada Lovelace", "limit": 5})
+        self.wv.similar(passage_id=123)
+        self.assertEqual(self.last()["body"], {"passage_id": 123})
+
+    def test_similar_needs_exactly_one_of_title_or_passage(self):
+        with self.assertRaises(ValueError):
+            self.wv.similar()
+        with self.assertRaises(ValueError):
+            self.wv.similar("Ada Lovelace", passage_id=1)
+
+    def test_identify_sends_hint_only_when_given(self):
+        self.wv.identify("Michael Jordan", hint="professor, machine learning")
+        self.assertEqual(self.last()["body"], {"name": "Michael Jordan", "hint": "professor, machine learning"})
+        self.wv.identify("Michael Jordan")
+        self.assertEqual(self.last()["body"], {"name": "Michael Jordan"})
+
+    def test_titles_and_changes_use_query_strings(self):
+        self.wv.titles(prefix="2025 in ", limit=10)
+        self.assertEqual(self.last()["query"], {"prefix": "2025 in ", "limit": "10"})
+        self.assertEqual(self.wv.changes(pages=["A", "B"], after=4)["next_after"], 5)
+        self.assertEqual(self.last()["query"], {"pages": "A|B", "after": "4"})
+
+    def test_watches(self):
+        self.assertEqual(self.wv.watch(page="Ada Lovelace", callback_url="https://x.test/h")["id"], 3)
+        self.assertEqual(self.last()["body"], {"page": "Ada Lovelace", "callback_url": "https://x.test/h"})
+        self.wv.watches()
+        self.assertEqual(self.last()["method"], "GET")
+        self.wv.unwatch(3)
+        self.assertEqual((self.last()["method"], self.last()["path"]), ("DELETE", "/v1/watches/3"))
+
+    def test_api_error_carries_code_message_and_request_id(self):
+        wv = WikiVectors(api_key="bad", base_url=self.base)
+        with self.assertRaises(WikiVectorsError) as e:
+            wv.search("x")
+        self.assertEqual((e.exception.status, e.exception.code, e.exception.request_id), (401, "invalid_api_key", "r2"))
+        self.assertIn("That key is not valid.", str(e.exception))
+
+    def test_non_json_error_still_raises(self):
+        with self.assertRaises(WikiVectorsError) as e:
+            self.wv._request("POST", "/v1/nothing", {})
+        self.assertEqual(e.exception.status, 500)
+
+    def test_key_from_env_and_missing_key(self):
+        import os
+        old = os.environ.pop("WIKIVECTORS_KEY", None)
+        try:
+            with self.assertRaises(ValueError):
+                WikiVectors()
+            os.environ["WIKIVECTORS_KEY"] = "wv_live_env"
+            WikiVectors(base_url=self.base).search("x")
+            self.assertEqual(self.last()["auth"], "Bearer wv_live_env")
+        finally:
+            os.environ.pop("WIKIVECTORS_KEY", None)
+            if old is not None:
+                os.environ["WIKIVECTORS_KEY"] = old
+
+    def test_version_is_set(self):
+        self.assertRegex(wikivectors.__version__, r"^\d+\.\d+\.\d+$")
+
+
+if __name__ == "__main__":
+    unittest.main()

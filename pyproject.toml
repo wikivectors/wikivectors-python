@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "wikivectors"
+dynamic = ["version"]
+description = "Fresh English Wikipedia for AI apps: search, answers, pages, facts and a change feed. LangChain and LlamaIndex retrievers included."
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+authors = [{ name = "WikiVectors" }]
+keywords = ["wikipedia", "rag", "retrieval", "langchain", "llamaindex", "search", "llm", "grounding"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Intended Audience :: Developers",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = []
+
+[project.optional-dependencies]
+langchain = ["langchain-core>=0.3"]
+llamaindex = ["llama-index-core>=0.12"]
+
+[project.urls]
+Homepage = "https://wikivectors.com"
+Documentation = "https://wikivectors.com/docs"
+Source = "https://github.com/wikivectors/wikivectors-python"
+Issues = "https://github.com/wikivectors/wikivectors-python/issues"
+
+[tool.hatch.version]
+path = "src/wikivectors/__init__.py"
