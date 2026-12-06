@@ -130,10 +130,18 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(self.last()["body"], {"titles": ["A", "B"]})
         self.wv.pages("A", full=True)
         self.assertEqual(self.last()["body"], {"titles": ["A"], "full": True})
+        self.wv.pages("A", as_of="2020-06-01")
+        self.assertEqual(self.last()["body"], {"titles": ["A"], "as_of": "2020-06-01"})
 
     def test_facts_quotes_the_title_in_the_path(self):
         self.assertEqual(self.wv.facts("AC/DC (band)")["infobox"], {"born": "1815"})
         self.assertEqual(self.last()["path"], "/v1/pages/AC%2FDC%20%28band%29/facts")
+        self.assertEqual(self.last()["query"], {})
+
+    def test_facts_as_of_goes_in_the_query(self):
+        self.wv.facts("Ada Lovelace", as_of="2020-06-01")
+        self.assertEqual(self.last()["path"], "/v1/pages/Ada%20Lovelace/facts")
+        self.assertEqual(self.last()["query"], {"as_of": "2020-06-01"})
 
     def test_similar_by_title_or_passage(self):
         out = self.wv.similar("Ada Lovelace", limit=5)

@@ -44,22 +44,31 @@ class WikiVectors:
         """A short answer that cites its paragraphs, or answered=False (POST /v1/answer)."""
         return self._request("POST", "/v1/answer", _drop_none({"query": query, "options": options}))
 
-    def pages(self, titles, full=False):
+    def pages(self, titles, full=False, as_of=None):
         """Pages by title, one string or a list (POST /v1/pages). Returns the pages list.
 
         Each page has its opening paragraph as text. full=True (1-5 titles) also gives
         sections and passages: every paragraph in page order, with its section.
+        as_of="2020-06-01" (or a time like "2020-06-01T12:00:00Z"; 1-5 titles) gives each
+        page as Wikipedia had it then, with that old revision's id and permalink.
         """
         if isinstance(titles, str):
             titles = [titles]
         body = {"titles": list(titles)}
         if full:
             body["full"] = True
+        if as_of:
+            body["as_of"] = as_of
         return self._request("POST", "/v1/pages", body)["pages"]
 
-    def facts(self, title):
-        """A page's infobox as structured facts (GET /v1/pages/{title}/facts)."""
-        return self._request("GET", "/v1/pages/" + urllib.parse.quote(title, safe="") + "/facts")
+    def facts(self, title, as_of=None):
+        """A page's infobox as structured facts (GET /v1/pages/{title}/facts).
+
+        as_of="2020-06-01" (or a time like "2020-06-01T12:00:00Z") gives the infobox as
+        Wikipedia had it then, with that revision's id and revised_at.
+        """
+        return self._request("GET", "/v1/pages/" + urllib.parse.quote(title, safe="") + "/facts",
+                             params=_drop_none({"as_of": as_of}))
 
     def identify(self, name, hint=None, kind=None):
         """Which page a name means, e.g. ("Michael Jordan", hint="professor") (POST /v1/identify)."""
