@@ -55,6 +55,15 @@ class Fake(BaseHTTPRequestHandler):
                                   {"section": "Area", "label": "Metro", "value": "13,452 km2"},
                                   {"label": "Demonym", "value": "Tokyoite"},
                               ]}})
+        elif self.path.endswith("/tables"):
+            self._reply(200, {"title": "Tokyo", "found": True, "status": "ok", "permalink": "https://en.wikipedia.org/w/index.php?oldid=33",
+                              "tables": [
+                                  {"section": "Municipalities", "caption": "Municipalities in Tokyo",
+                                   "columns": ["Name", "Population"],
+                                   "rows": [["Adachi", "674,067"], ["Arakawa", "213,648"], ["Bunkyō", "223,389"]],
+                                   "rows_total": 1500},
+                                  {"section": "Climate", "columns": [], "rows": [["Jan", "10"]]},
+                              ]})
         else:
             self._reply(404, {"error": {"code": "not_found", "message": "no"}})
 
@@ -173,6 +182,24 @@ class CliTest(unittest.TestCase):
         self.run_cli("facts", "Joe Biden", "--as-of", "2020-06-01", key="wv_live_x")
         self.assertEqual(Fake.calls[-1]["path"], "/v1/pages/Joe%20Biden/facts?as_of=2020-06-01")
 
+    def test_tables_prints_each_table_as_columns(self):
+        code, out, _ = self.run_cli("tables", "Tokyo", key="wv_live_x")
+        self.assertEqual(code, 0)
+        self.assertEqual(Fake.calls[-1]["path"], "/v1/pages/Tokyo/tables")
+        self.assertIn("[1] Municipalities in Tokyo › Municipalities\n", out)
+        self.assertIn("Name | Population\nAdachi | 674,067\nArakawa | 213,648\nBunkyō | 223,389\n", out)
+        self.assertIn("(3 of 1,500 rows)", out)
+        self.assertIn("[2] Climate\nJan | 10\n", out)
+        self.assertIn("oldid=33", out)
+
+    def test_tables_rows_flag_caps_rows(self):
+        code, out, _ = self.run_cli("tables", "Tokyo", "--rows", "1", key="wv_live_x")
+        self.assertEqual(code, 0)
+        self.assertIn("Adachi | 674,067\n", out)
+        self.assertNotIn("Arakawa", out)
+        self.assertIn("(1 of 1,500 rows)", out)
+        self.assertIn("Jan | 10\n", out)
+
     def test_bad_key_exits_1_with_the_message(self):
         code, out, err = self.run_cli("search", "x", key="bad")
         self.assertEqual(code, 1)
@@ -207,7 +234,7 @@ class CliTest(unittest.TestCase):
         self.assertIn("Ada was a mathematician.", out)
 
     def test_answer_and_facts_need_a_key(self):
-        for cmd in ("answer", "facts"):
+        for cmd in ("answer", "facts", "tables"):
             code, out, err = self.run_cli(cmd, "Tokyo")
             self.assertEqual(code, 2, cmd)
             self.assertIn("needs a key", err)
