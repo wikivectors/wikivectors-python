@@ -117,6 +117,10 @@ class ClientTest(unittest.TestCase):
         self.wv.search("x")
         self.assertEqual(self.last()["body"], {"query": "x"})
 
+    def test_search_filters_max_age_days_and_min_match(self):
+        self.wv.search("who coaches Arsenal", max_age_days=30, min_match=0.5)
+        self.assertEqual(self.last()["body"], {"query": "who coaches Arsenal", "max_age_days": 30, "min_match": 0.5})
+
     def test_answer_with_and_without_options(self):
         self.assertEqual(self.wv.answer("who won")["answer"], "Spain")
         self.assertEqual(self.last()["body"], {"query": "who won"})

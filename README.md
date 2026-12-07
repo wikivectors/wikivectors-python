@@ -23,6 +23,7 @@ for p in wv.search("who won the 2026 FIFA World Cup", limit=3):
 ## Everything else
 
 ```python
+wv.search("who coaches Arsenal", max_age_days=30)   # only pages edited in the last 30 days
 wv.answer("who won the 2026 FIFA World Cup")       # short answer + sources, or answered=False
 wv.pages(["Ada Lovelace", "Alan Turing"])            # whole pages
 wv.facts("Ada Lovelace")                             # infobox as JSON: born, died, known for...
