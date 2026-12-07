@@ -10,5 +10,5 @@ Docs: https://wikivectors.com/docs
 
 from .client import DEFAULT_BASE_URL, WikiVectors, WikiVectorsError, request_key
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 __all__ = ["WikiVectors", "WikiVectorsError", "request_key", "DEFAULT_BASE_URL", "__version__"]

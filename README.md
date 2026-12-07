@@ -28,6 +28,7 @@ wv.pages(["Ada Lovelace", "Alan Turing"])            # whole pages
 wv.facts("Ada Lovelace")                             # infobox as JSON: born, died, known for...
 wv.facts("Joe Biden", as_of="2020-06-01")            # the infobox as Wikipedia had it on that day
 wv.pages("Joe Biden", as_of="2020-06-01")            # the page as it was then (1-5 titles)
+wv.pages(wikidata_ids=["Q42"])                       # by Wikidata id (Douglas Adams)
 wv.identify("Michael Jordan", hint="professor, machine learning")
 wv.similar("Ada Lovelace", limit=5)                 # pages most like this one
 wv.titles(prefix="2025 in ")

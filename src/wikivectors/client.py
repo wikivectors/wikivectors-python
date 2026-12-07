@@ -44,17 +44,23 @@ class WikiVectors:
         """A short answer that cites its paragraphs, or answered=False (POST /v1/answer)."""
         return self._request("POST", "/v1/answer", _drop_none({"query": query, "options": options}))
 
-    def pages(self, titles, full=False, as_of=None):
+    def pages(self, titles=None, full=False, as_of=None, wikidata_ids=None):
         """Pages by title, one string or a list (POST /v1/pages). Returns the pages list.
+
+        wikidata_ids=["Q42"] (one string or a list, instead of titles) looks pages up by
+        their Wikidata item id; each result's query is the id you sent.
 
         Each page has its opening paragraph as text. full=True (1-5 titles) also gives
         sections and passages: every paragraph in page order, with its section.
         as_of="2020-06-01" (or a time like "2020-06-01T12:00:00Z"; 1-5 titles) gives each
         page as Wikipedia had it then, with that old revision's id and permalink.
         """
-        if isinstance(titles, str):
-            titles = [titles]
-        body = {"titles": list(titles)}
+        if (titles is None) == (wikidata_ids is None):
+            raise ValueError("pages() needs titles or wikidata_ids, not both")
+        if titles is not None:
+            body = {"titles": [titles] if isinstance(titles, str) else list(titles)}
+        else:
+            body = {"wikidata_ids": [wikidata_ids] if isinstance(wikidata_ids, str) else list(wikidata_ids)}
         if full:
             body["full"] = True
         if as_of:

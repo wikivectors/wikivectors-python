@@ -75,7 +75,7 @@ class Fake(BaseHTTPRequestHandler):
         elif path == "/v1/answer":
             self._reply(200, {"answer": "Spain", "answered": True, "sources": [PASSAGE]})
         elif path == "/v1/pages":
-            self._reply(200, {"pages": [{"title": t} for t in body["titles"]]})
+            self._reply(200, {"pages": [{"title": t} for t in body.get("titles") or body.get("wikidata_ids")]})
         elif path == "/v1/identify":
             self._reply(200, {"match": {"title": "Michael I. Jordan"}, "sure": True})
         elif path == "/v1/similar":
@@ -132,6 +132,18 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(self.last()["body"], {"titles": ["A"], "full": True})
         self.wv.pages("A", as_of="2020-06-01")
         self.assertEqual(self.last()["body"], {"titles": ["A"], "as_of": "2020-06-01"})
+
+    def test_pages_by_wikidata_id(self):
+        self.wv.pages(wikidata_ids="Q42")
+        self.assertEqual(self.last()["body"], {"wikidata_ids": ["Q42"]})
+        self.wv.pages(wikidata_ids=["Q42", "Q7259"], full=True)
+        self.assertEqual(self.last()["body"], {"wikidata_ids": ["Q42", "Q7259"], "full": True})
+
+    def test_pages_needs_titles_or_ids_not_both(self):
+        with self.assertRaises(ValueError):
+            self.wv.pages()
+        with self.assertRaises(ValueError):
+            self.wv.pages("A", wikidata_ids=["Q42"])
 
     def test_facts_quotes_the_title_in_the_path(self):
         self.assertEqual(self.wv.facts("AC/DC (band)")["infobox"], {"born": "1815"})
