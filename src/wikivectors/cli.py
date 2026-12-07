@@ -4,6 +4,7 @@
     wikivectors answer "who won the 2026 FIFA World Cup"
     wikivectors page "Ada Lovelace"
     wikivectors facts Tokyo
+    wikivectors tables "List of tallest buildings"
 
 With no key, search and page still work: free tries, 20 an hour (the home page
 try box's allowance). Set WIKIVECTORS_KEY (free key, 1,000 searches a month) for
@@ -20,7 +21,7 @@ import urllib.parse
 from . import __version__
 from .client import DEFAULT_BASE_URL, WikiVectors, WikiVectorsError, _call
 
-COMMANDS = ("search", "answer", "page", "facts")
+COMMANDS = ("search", "answer", "page", "facts", "tables")
 GET_KEY = "Get a free key (1,000 searches a month) at https://wikivectors.com/account, then set WIKIVECTORS_KEY."
 NO_KEY_NOTE = "(No key: free tries, 20 an hour. " + GET_KEY + ")"
 
@@ -79,7 +80,7 @@ def main(argv=None, stdout=None, stderr=None, env=None):
 def _run(args, text, key, base):
     """Make the call. Returns (the API's JSON, a function that turns it into text)."""
     if not key:
-        if args.cmd in ("answer", "facts"):
+        if args.cmd in ("answer", "facts", "tables"):
             raise NeedsKey("")
         if args.cmd == "page" and args.full:
             raise NeedsKey(" --full")
@@ -99,6 +100,8 @@ def _run(args, text, key, base):
         return wv.answer(text), _show_answer
     if args.cmd == "page":
         return wv.pages(text, full=args.full), _show_pages
+    if args.cmd == "tables":
+        return wv.tables(text), lambda t: _show_tables(t, args.rows)
     return wv.facts(text, as_of=args.as_of), _show_facts
 
 
@@ -204,20 +207,43 @@ def _show_facts(f):
     return "\n".join(lines)
 
 
+def _show_tables(t, max_rows=20):
+    if not t.get("found", True):
+        return f"{t.get('query', '')}: no such page."
+    tables = t.get("tables") or []
+    if not tables:
+        return f"{t.get('title', '')}: no tables" + (f" ({t['status']})." if t.get("status") not in (None, "ok", "none") else ".")
+    out = []
+    for i, x in enumerate(tables, 1):
+        head = " › ".join(p for p in (x.get("caption"), x.get("section")) if p)
+        lines = [f"[{i}] {head}".rstrip()]
+        if x.get("columns"):
+            lines.append(" | ".join(x["columns"]))
+        rows = x.get("rows") or []
+        shown = rows if max_rows is None or max_rows < 0 else rows[:max_rows]
+        lines += [" | ".join(r) for r in shown]
+        total = x.get("rows_total") or len(rows)
+        if len(shown) < total:
+            lines.append(f"({len(shown):,} of {total:,} rows)")
+        out.append("\n".join(lines))
+    out.append(_source(t))
+    return "\n\n".join(out)
+
+
 # --- plumbing -------------------------------------------------------------
 
 
 def _parser():
     p = argparse.ArgumentParser(
         prog="wikivectors",
-        description="Fresh English Wikipedia from your terminal: cited paragraphs, answers, pages and infobox facts.",
+        description="Fresh English Wikipedia from your terminal: cited paragraphs, answers, pages, infobox facts and tables.",
         epilog='Examples:\n  wikivectors search "who designed the Eiffel Tower"\n  wikivectors answer "who won the 2026 FIFA World Cup"\n'
-               '  wikivectors page "Ada Lovelace"\n  wikivectors facts Tokyo\n\n'
+               '  wikivectors page "Ada Lovelace"\n  wikivectors facts Tokyo\n  wikivectors tables "List of tallest buildings"\n\n'
                "No key: search and page work, 20 free tries an hour.\n" + GET_KEY,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("--version", action="version", version=f"wikivectors {__version__}")
-    sub = p.add_subparsers(dest="cmd", metavar="{search,answer,page,facts}")
+    sub = p.add_subparsers(dest="cmd", metavar="{search,answer,page,facts,tables}")
 
     def cmd(name, help_, what):
         c = sub.add_parser(name, help=help_, description=help_)
@@ -234,6 +260,8 @@ def _parser():
     pg.add_argument("--full", action="store_true", help="every paragraph, by section")
     f = cmd("facts", "a page's infobox as facts (needs a key)", "TITLE")
     f.add_argument("--as-of", help="the infobox as it was on a date, e.g. 2020-06-01")
+    tb = cmd("tables", "a page's tables as columns and rows (needs a key)", "TITLE")
+    tb.add_argument("--rows", type=int, default=20, help="rows to print per table (default 20; -1 for all, or use --json)")
     return p
 
 
