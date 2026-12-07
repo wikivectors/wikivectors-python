@@ -1,6 +1,6 @@
 # wikivectors
 
-Fresh English Wikipedia for AI apps. Ask in plain English and get the right paragraphs, each with its link and revision, updated within the hour. Also short cited answers, whole pages, infobox facts and a change feed.
+Fresh English Wikipedia for AI apps. Ask in plain English and get the right paragraphs, each with its link and revision, updated within the hour. Also short cited answers, whole pages, infobox facts, tables and a change feed.
 
 Free key (1,000 searches a month): https://wikivectors.com/account · Docs: https://wikivectors.com/docs
 
@@ -22,6 +22,7 @@ With no key, `search` and `page` work: 20 free tries an hour. Set `WIKIVECTORS_K
 wikivectors answer "who won the 2026 FIFA World Cup"  # short answer + its sources
 wikivectors facts Tokyo                              # the infobox, as label: value lines
 wikivectors facts "Joe Biden" --as-of 2020-06-01     # the infobox as it was that day
+wikivectors tables "List of tallest buildings"      # each table as columns and rows (--rows N per table)
 wikivectors page "Ada Lovelace" --full               # every paragraph, by section
 wikivectors search "arsenal head coach" -n 3 --max-age-days 30 --json
 ```
@@ -47,6 +48,7 @@ wv.answer("who won the 2026 FIFA World Cup")       # short answer + sources, or 
 wv.pages(["Ada Lovelace", "Alan Turing"])            # whole pages
 wv.facts("Ada Lovelace")                             # infobox as JSON: born, died, known for...
 wv.facts("Joe Biden", as_of="2020-06-01")            # the infobox as Wikipedia had it on that day
+wv.tables("List of tallest buildings")               # tables as columns + rows, with section and caption
 wv.pages("Joe Biden", as_of="2020-06-01")            # the page as it was then (1-5 titles)
 wv.pages(wikidata_ids=["Q42"])                       # by Wikidata id (Douglas Adams)
 wv.identify("Michael Jordan", hint="professor, machine learning")
