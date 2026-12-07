@@ -51,6 +51,8 @@ class Fake(BaseHTTPRequestHandler):
         path = self._record()
         if path.endswith("/facts"):
             self._reply(200, {"title": "Ada Lovelace", "status": "ok", "infobox": {"born": "1815"}})
+        elif path.endswith("/tables"):
+            self._reply(200, {"title": "Tokyo", "status": "ok", "tables": [{"columns": ["Ward"], "rows": [["Adachi"]]}]})
         elif path == "/v1/changes":
             self._reply(200, {"changes": [], "next_after": 5})
         elif path == "/v1/titles":
@@ -158,6 +160,11 @@ class ClientTest(unittest.TestCase):
         self.wv.facts("Ada Lovelace", as_of="2020-06-01")
         self.assertEqual(self.last()["path"], "/v1/pages/Ada%20Lovelace/facts")
         self.assertEqual(self.last()["query"], {"as_of": "2020-06-01"})
+
+    def test_tables_quotes_the_title_in_the_path(self):
+        self.assertEqual(self.wv.tables("AC/DC (band)")["tables"][0]["rows"], [["Adachi"]])
+        self.assertEqual(self.last()["path"], "/v1/pages/AC%2FDC%20%28band%29/tables")
+        self.assertEqual(self.last()["query"], {})
 
     def test_similar_by_title_or_passage(self):
         out = self.wv.similar("Ada Lovelace", limit=5)
