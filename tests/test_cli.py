@@ -1,0 +1,243 @@
+"""Tests for the `wikivectors` command line tool, against a fake API on localhost."""
+
+import io
+import json
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import wikivectors
+from wikivectors import cli
+
+PASSAGE = {
+    "passage_id": 7,
+    "title": "Eiffel Tower",
+    "description": "Tower in Paris, France",
+    "section": "Origin",
+    "text": "Koechlin and Nouguier designed it.",
+    "url": "https://en.wikipedia.org/wiki/Eiffel_Tower",
+    "permalink": "https://en.wikipedia.org/w/index.php?oldid=11",
+    "revision_id": 11,
+    "revised_at": "2026-11-27T10:00:00Z",
+    "license": "CC BY-SA 4.0",
+}
+PAGE = {
+    "query": "Ada Lovelace", "found": True, "title": "Ada Lovelace",
+    "description": "English mathematician", "text": "Ada was a mathematician.",
+    "url": "https://en.wikipedia.org/wiki/Ada_Lovelace",
+    "permalink": "https://en.wikipedia.org/w/index.php?oldid=22", "revision_id": 22,
+    "revised_at": "2026-11-18T12:08:56Z",
+}
+
+
+class Fake(BaseHTTPRequestHandler):
+    calls = []
+    keyless_reply = None  # set to a tool result dict to override
+
+    def log_message(self, *a):
+        pass
+
+    def _reply(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        Fake.calls.append({"path": self.path, "auth": self.headers.get("Authorization")})
+        if self.path.endswith("/facts"):
+            self._reply(200, {"title": "Tokyo", "found": True, "status": "ok", "permalink": "https://en.wikipedia.org/w/index.php?oldid=33",
+                              "infobox": {"type": "settlement", "facts": [
+                                  {"label": "Country", "value": "Japan"},
+                                  {"section": "Area", "label": "Total", "value": "2,194 km2"},
+                                  {"section": "Area", "label": "Metro", "value": "13,452 km2"},
+                                  {"label": "Demonym", "value": "Tokyoite"},
+                              ]}})
+        else:
+            self._reply(404, {"error": {"code": "not_found", "message": "no"}})
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", 0))
+        body = json.loads(self.rfile.read(n) or b"{}")
+        Fake.calls.append({
+            "path": self.path, "body": body,
+            "auth": self.headers.get("Authorization"),
+            "keyless": self.headers.get("X-WikiVectors-Keyless"),
+            "ua": self.headers.get("User-Agent"),
+        })
+        if self.path == "/mcp":
+            if Fake.keyless_reply is not None:
+                return self._reply(200, {"jsonrpc": "2.0", "id": body.get("id"), "result": Fake.keyless_reply})
+            name = body["params"]["name"]
+            structured = {"results": [PASSAGE]} if name == "search_wikipedia" else {"pages": [PAGE]}
+            return self._reply(200, {"jsonrpc": "2.0", "id": body.get("id"), "result": {
+                "content": [{"type": "text", "text": "text form"}], "isError": False, "structuredContent": structured}})
+        if self.headers.get("Authorization") == "Bearer bad":
+            return self._reply(401, {"error": {"code": "invalid_api_key", "message": "That API key is not valid."}})
+        if self.path == "/v1/search":
+            self._reply(200, {"results": [PASSAGE]})
+        elif self.path == "/v1/answer":
+            self._reply(200, {"answer": "Koechlin and Nouguier", "detail": "They designed it [1].", "answered": True,
+                              "sources": [dict(PASSAGE, ref=1)]})
+        elif self.path == "/v1/pages":
+            self._reply(200, {"pages": [PAGE]})
+        else:
+            self._reply(404, {"error": {"code": "not_found", "message": "no"}})
+
+
+class CliTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = HTTPServer(("127.0.0.1", 0), Fake)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def setUp(self):
+        Fake.calls.clear()
+        Fake.keyless_reply = None
+
+    def run_cli(self, *argv, key=""):
+        out, err = io.StringIO(), io.StringIO()
+        env = {"WIKIVECTORS_BASE_URL": self.base}
+        if key:
+            env["WIKIVECTORS_KEY"] = key
+        code = cli.main(list(argv), stdout=out, stderr=err, env=env)
+        return code, out.getvalue(), err.getvalue()
+
+    # --- with a key: the REST API --------------------------------------
+
+    def test_search_with_key_uses_the_api_and_prints_cited_paragraphs(self):
+        code, out, err = self.run_cli("search", "who designed the Eiffel Tower", "-n", "3", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        c = Fake.calls[-1]
+        self.assertEqual(c["path"], "/v1/search")
+        self.assertEqual(c["auth"], "Bearer wv_live_x")
+        self.assertEqual(c["body"], {"query": "who designed the Eiffel Tower", "limit": 3})
+        self.assertIn("[1] Eiffel Tower (Tower in Paris, France) › Origin", out)
+        self.assertIn("Koechlin and Nouguier designed it.", out)
+        self.assertIn("https://en.wikipedia.org/w/index.php?oldid=11", out)
+        self.assertIn("(edited 2026-11-27, CC BY-SA 4.0)", out)
+        self.assertNotIn("No key", err)
+
+    def test_bare_question_means_search(self):
+        code, out, _ = self.run_cli("who designed the Eiffel Tower", key="wv_live_x")
+        self.assertEqual(code, 0)
+        self.assertEqual(Fake.calls[-1]["body"], {"query": "who designed the Eiffel Tower"})
+
+    def test_words_join_into_one_query(self):
+        self.run_cli("search", "eiffel", "tower", "designer", key="wv_live_x")
+        self.assertEqual(Fake.calls[-1]["body"]["query"], "eiffel tower designer")
+
+    def test_search_max_age_days(self):
+        self.run_cli("search", "arsenal coach", "--max-age-days", "30", key="wv_live_x")
+        self.assertEqual(Fake.calls[-1]["body"], {"query": "arsenal coach", "max_age_days": 30})
+
+    def test_json_prints_the_raw_api_reply(self):
+        code, out, _ = self.run_cli("search", "eiffel", "--json", key="wv_live_x")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), [PASSAGE])
+
+    def test_answer_prints_answer_detail_and_sources(self):
+        code, out, _ = self.run_cli("answer", "who designed the Eiffel Tower", key="wv_live_x")
+        self.assertEqual(code, 0)
+        self.assertEqual(Fake.calls[-1]["path"], "/v1/answer")
+        self.assertTrue(out.startswith("Koechlin and Nouguier\n"))
+        self.assertIn("They designed it [1].", out)
+        self.assertIn("[1] Eiffel Tower › Origin", out)
+        self.assertIn("oldid=11", out)
+
+    def test_page_and_full(self):
+        code, out, _ = self.run_cli("page", "Ada", "Lovelace", key="wv_live_x")
+        self.assertEqual(code, 0)
+        self.assertEqual(Fake.calls[-1]["body"], {"titles": ["Ada Lovelace"]})
+        self.assertIn("Ada Lovelace (English mathematician)", out)
+        self.assertIn("Ada was a mathematician.", out)
+        self.run_cli("page", "Ada Lovelace", "--full", key="wv_live_x")
+        self.assertEqual(Fake.calls[-1]["body"], {"titles": ["Ada Lovelace"], "full": True})
+
+    def test_facts_groups_sections(self):
+        code, out, _ = self.run_cli("facts", "Tokyo", key="wv_live_x")
+        self.assertEqual(code, 0)
+        self.assertEqual(Fake.calls[-1]["path"], "/v1/pages/Tokyo/facts")
+        self.assertIn("Country: Japan\n", out)
+        self.assertIn("Area\n  Total: 2,194 km2\n  Metro: 13,452 km2\n", out)
+        self.assertIn("\nDemonym: Tokyoite\n", out)
+
+    def test_facts_as_of(self):
+        self.run_cli("facts", "Joe Biden", "--as-of", "2020-06-01", key="wv_live_x")
+        self.assertEqual(Fake.calls[-1]["path"], "/v1/pages/Joe%20Biden/facts?as_of=2020-06-01")
+
+    def test_bad_key_exits_1_with_the_message(self):
+        code, out, err = self.run_cli("search", "x", key="bad")
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("That API key is not valid.", err)
+
+    def test_key_flag_beats_env(self):
+        self.run_cli("search", "x", "--key", "wv_live_flag", key="wv_live_env")
+        self.assertEqual(Fake.calls[-1]["auth"], "Bearer wv_live_flag")
+
+    # --- no key: the keyless try path -----------------------------------
+
+    def test_search_without_key_uses_keyless_mcp(self):
+        code, out, err = self.run_cli("search", "who designed the Eiffel Tower", "-n", "3")
+        self.assertEqual(code, 0, err)
+        c = Fake.calls[-1]
+        self.assertEqual(c["path"], "/mcp")
+        self.assertIsNone(c["auth"])
+        self.assertEqual(c["keyless"], "1")
+        self.assertIn("wikivectors-python/", c["ua"])
+        self.assertEqual(c["body"]["method"], "tools/call")
+        self.assertEqual(c["body"]["params"], {"name": "search_wikipedia",
+                                               "arguments": {"query": "who designed the Eiffel Tower", "limit": 3}})
+        self.assertIn("[1] Eiffel Tower (Tower in Paris, France) › Origin", out)
+        self.assertIn("No key", err)
+        self.assertIn("https://wikivectors.com/account", err)
+
+    def test_page_without_key_uses_keyless_mcp(self):
+        code, out, _ = self.run_cli("page", "Ada Lovelace")
+        self.assertEqual(code, 0)
+        self.assertEqual(Fake.calls[-1]["body"]["params"], {"name": "get_pages", "arguments": {"titles": ["Ada Lovelace"]}})
+        self.assertIn("Ada was a mathematician.", out)
+
+    def test_answer_and_facts_need_a_key(self):
+        for cmd in ("answer", "facts"):
+            code, out, err = self.run_cli(cmd, "Tokyo")
+            self.assertEqual(code, 2, cmd)
+            self.assertIn("needs a key", err)
+            self.assertIn("WIKIVECTORS_KEY", err)
+        self.assertEqual(Fake.calls, [])
+
+    def test_full_needs_a_key(self):
+        code, _, err = self.run_cli("page", "Ada Lovelace", "--full")
+        self.assertEqual(code, 2)
+        self.assertIn("needs a key", err)
+
+    def test_keyless_limit_message_is_shown(self):
+        Fake.keyless_reply = {"content": [{"type": "text", "text": "That's all the free tries for now (20 an hour without a key)."}],
+                              "isError": True}
+        code, out, err = self.run_cli("search", "x")
+        self.assertEqual(code, 1)
+        self.assertIn("free tries", err)
+
+    # --- misc -----------------------------------------------------------
+
+    def test_version(self):
+        code, out, _ = self.run_cli("--version")
+        self.assertEqual(code, 0)
+        self.assertIn(wikivectors.__version__, out)
+
+    def test_no_args_prints_help(self):
+        code, out, err = self.run_cli()
+        self.assertEqual(code, 2)
+        self.assertIn("wikivectors search", out + err)
+
+
+if __name__ == "__main__":
+    unittest.main()

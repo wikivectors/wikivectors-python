@@ -9,6 +9,25 @@ pip install wikivectors
 export WIKIVECTORS_KEY=wv_live_...
 ```
 
+## From your terminal (no key needed)
+
+```bash
+uvx wikivectors "who designed the Eiffel Tower"     # or: pipx run wikivectors ...
+wikivectors page "Ada Lovelace"
+```
+
+With no key, `search` and `page` work: 20 free tries an hour. Set `WIKIVECTORS_KEY` for the rest:
+
+```bash
+wikivectors answer "who won the 2026 FIFA World Cup"  # short answer + its sources
+wikivectors facts Tokyo                              # the infobox, as label: value lines
+wikivectors facts "Joe Biden" --as-of 2020-06-01     # the infobox as it was that day
+wikivectors page "Ada Lovelace" --full               # every paragraph, by section
+wikivectors search "arsenal head coach" -n 3 --max-age-days 30 --json
+```
+
+Every paragraph comes with its Wikipedia link, the revision it came from and its license (CC BY-SA 4.0).
+
 ## Search
 
 ```python

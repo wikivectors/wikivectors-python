@@ -1,0 +1,250 @@
+"""The `wikivectors` command: search Wikipedia from a terminal.
+
+    uvx wikivectors "who designed the Eiffel Tower"
+    wikivectors answer "who won the 2026 FIFA World Cup"
+    wikivectors page "Ada Lovelace"
+    wikivectors facts Tokyo
+
+With no key, search and page still work: free tries, 20 an hour (the home page
+try box's allowance). Set WIKIVECTORS_KEY (free key, 1,000 searches a month) for
+everything else.
+"""
+
+import argparse
+import contextlib
+import json
+import os
+import sys
+import urllib.parse
+
+from . import __version__
+from .client import DEFAULT_BASE_URL, WikiVectors, WikiVectorsError, _call
+
+COMMANDS = ("search", "answer", "page", "facts")
+GET_KEY = "Get a free key (1,000 searches a month) at https://wikivectors.com/account, then set WIKIVECTORS_KEY."
+NO_KEY_NOTE = "(No key: free tries, 20 an hour. " + GET_KEY + ")"
+
+
+class NeedsKey(Exception):
+    pass
+
+
+def main(argv=None, stdout=None, stderr=None, env=None):
+    """Run the command. Returns the exit code: 0 ok, 1 the API said no, 2 bad usage."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    stdout = stdout or _utf8(sys.stdout)
+    stderr = stderr or _utf8(sys.stderr)
+    env = os.environ if env is None else env
+
+    if argv and argv[0] not in COMMANDS and not argv[0].startswith("-"):
+        argv.insert(0, "search")  # wikivectors "a question" means search
+    parser = _parser()
+    if not argv:
+        parser.print_help(stdout)
+        return 2
+    try:
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            args = parser.parse_args(argv)
+    except SystemExit as e:
+        return int(e.code or 0)
+
+    key = args.key or env.get("WIKIVECTORS_KEY", "")
+    base = (env.get("WIKIVECTORS_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
+    text = " ".join(args.words).strip()
+    if not text:
+        print(f"wikivectors {args.cmd}: say what to look for.", file=stderr)
+        return 2
+    try:
+        data, show = _run(args, text, key, base)
+    except NeedsKey as e:
+        print(f"wikivectors {args.cmd}{e} needs a key. {GET_KEY}", file=stderr)
+        return 2
+    except WikiVectorsError as e:
+        print(f"wikivectors: {e.message}", file=stderr)
+        return 1
+    except OSError as e:
+        print(f"wikivectors: can't reach {base}: {e}", file=stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(data, ensure_ascii=False, indent=2), file=stdout)
+    else:
+        print(show(data).rstrip(), file=stdout)
+    if not key:
+        stdout.flush()
+        print(NO_KEY_NOTE, file=stderr)
+    return 0
+
+
+def _run(args, text, key, base):
+    """Make the call. Returns (the API's JSON, a function that turns it into text)."""
+    if not key:
+        if args.cmd in ("answer", "facts"):
+            raise NeedsKey("")
+        if args.cmd == "page" and args.full:
+            raise NeedsKey(" --full")
+        if args.cmd == "search":
+            a = {"query": text}
+            if args.limit is not None:
+                a["limit"] = args.limit
+            if args.max_age_days is not None:
+                a["max_age_days"] = args.max_age_days
+            return _keyless(base, "search_wikipedia", a)["results"], _show_search
+        return _keyless(base, "get_pages", {"titles": [text]})["pages"], _show_pages
+
+    wv = WikiVectors(api_key=key, base_url=base)
+    if args.cmd == "search":
+        return wv.search(text, limit=args.limit, max_age_days=args.max_age_days), _show_search
+    if args.cmd == "answer":
+        return wv.answer(text), _show_answer
+    if args.cmd == "page":
+        return wv.pages(text, full=args.full), _show_pages
+    return wv.facts(text, as_of=args.as_of), _show_facts
+
+
+def _keyless(base, tool, arguments):
+    """One keyless call through /mcp, as the npx launcher makes it. Returns the tool's JSON."""
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
+    _, res = _call("POST", base + "/mcp", body, 30, headers={"X-WikiVectors-Keyless": "1"})
+    if (res or {}).get("error"):
+        raise WikiVectorsError(400, "mcp_error", res["error"].get("message", "The call failed."))
+    result = res.get("result") or {}
+    if result.get("isError") or "structuredContent" not in result:
+        msg = " ".join(c.get("text", "") for c in result.get("content") or []) or "The call failed."
+        raise WikiVectorsError(429 if "free tries" in msg else 400, "keyless", msg)
+    return result["structuredContent"]
+
+
+# --- text output ----------------------------------------------------------
+
+
+def _where(x):
+    s = x.get("title", "")
+    if x.get("description"):
+        s += f" ({x['description']})"
+    if x.get("section"):
+        s += f" › {x['section']}"
+    return s
+
+
+def _source(x):
+    link = x.get("permalink") or x.get("url") or ""
+    notes = []
+    if x.get("revised_at"):
+        notes.append("edited " + x["revised_at"][:10])
+    if x.get("license"):
+        notes.append(x["license"])
+    return f"{link} ({', '.join(notes)})" if notes else link
+
+
+def _show_search(results):
+    if not results:
+        return "No paragraphs found."
+    return "\n\n".join(f"[{i}] {_where(x)}\n{x.get('text', '')}\n{_source(x)}" for i, x in enumerate(results, 1))
+
+
+def _show_answer(a):
+    if not a.get("answered"):
+        out = "No answer."
+        if a.get("no_answer_reason"):
+            out += " " + a["no_answer_reason"]
+    else:
+        out = a.get("answer") or ""
+        if a.get("detail"):
+            out += "\n\n" + a["detail"]
+    srcs = a.get("sources") or []
+    if srcs:
+        out += "\n\nSources:\n" + "\n".join(
+            f"[{s.get('ref', i)}] {s.get('title', '')}" + (f" › {s['section']}" if s.get("section") else "") + f"  {_source(s)}"
+            for i, s in enumerate(srcs, 1))
+    return out
+
+
+def _show_pages(pages):
+    out = []
+    for p in pages:
+        if not p.get("found", True):
+            out.append(f"{p.get('query', '')}: no such page.")
+            continue
+        head = p.get("title", "")
+        if p.get("description"):
+            head += f" ({p['description']})"
+        parts = [head]
+        if p.get("passages"):
+            section = None
+            for x in p["passages"]:
+                if x.get("section") and x["section"] != section:
+                    section = x["section"]
+                    parts.append(f"\n== {section} ==")
+                parts.append(x.get("text", ""))
+        else:
+            parts.append(p.get("text", ""))
+        parts.append(_source(p))
+        out.append("\n".join(parts))
+    return "\n\n".join(out) or "No pages."
+
+
+def _show_facts(f):
+    if not f.get("found", True):
+        return f"{f.get('query', '')}: no such page."
+    box = f.get("infobox")
+    if not box or not box.get("facts"):
+        return f"{f.get('title', '')}: no infobox" + (f" ({f['status']})." if f.get("status") not in (None, "ok") else ".")
+    lines = [f.get("title", "")]
+    section = None
+    for x in box["facts"]:
+        s = x.get("section")
+        if s != section:
+            section = s
+            if s:
+                lines.append(s)
+        pad = "  " if s else ""
+        lines.append(f"{pad}{x.get('label', '')}: {x.get('value', '')}")
+    lines.append(_source(f))
+    return "\n".join(lines)
+
+
+# --- plumbing -------------------------------------------------------------
+
+
+def _parser():
+    p = argparse.ArgumentParser(
+        prog="wikivectors",
+        description="Fresh English Wikipedia from your terminal: cited paragraphs, answers, pages and infobox facts.",
+        epilog='Examples:\n  wikivectors search "who designed the Eiffel Tower"\n  wikivectors answer "who won the 2026 FIFA World Cup"\n'
+               '  wikivectors page "Ada Lovelace"\n  wikivectors facts Tokyo\n\n'
+               "No key: search and page work, 20 free tries an hour.\n" + GET_KEY,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("--version", action="version", version=f"wikivectors {__version__}")
+    sub = p.add_subparsers(dest="cmd", metavar="{search,answer,page,facts}")
+
+    def cmd(name, help_, what):
+        c = sub.add_parser(name, help=help_, description=help_)
+        c.add_argument("words", nargs="+", metavar=what)
+        c.add_argument("--json", action="store_true", help="print the API's JSON")
+        c.add_argument("--key", help="API key (default: WIKIVECTORS_KEY)")
+        return c
+
+    s = cmd("search", "best-matching paragraphs, each with its link and revision", "QUESTION")
+    s.add_argument("-n", "--limit", type=int, help="how many (1-20; 5 without a key)")
+    s.add_argument("--max-age-days", type=int, help="only pages edited in the last N days")
+    cmd("answer", "a short answer that cites its paragraphs, or no answer (needs a key)", "QUESTION")
+    pg = cmd("page", "a page's opening paragraph (--full: every paragraph, needs a key)", "TITLE")
+    pg.add_argument("--full", action="store_true", help="every paragraph, by section")
+    f = cmd("facts", "a page's infobox as facts (needs a key)", "TITLE")
+    f.add_argument("--as-of", help="the infobox as it was on a date, e.g. 2020-06-01")
+    return p
+
+
+def _utf8(stream):
+    """Windows consoles default to a code page that can't print most of Wikipedia."""
+    try:
+        stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+    return stream
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -162,11 +162,11 @@ def request_key(email, app, on_code=None, base_url=DEFAULT_BASE_URL, wait=900, t
             raise WikiVectorsError(408, "timeout", f"No approval after {waited} seconds. Ask again with request_key.")
 
 
-def _call(method, url, body, timeout, api_key=None, raw=False):
+def _call(method, url, body, timeout, api_key=None, raw=False, headers=None):
     """One HTTP call. Returns (status, json). Errors raise WikiVectorsError, unless raw: then (status, body) comes back."""
     from . import __version__
 
-    headers = {"Accept": "application/json", "User-Agent": f"wikivectors-python/{__version__}"}
+    headers = {"Accept": "application/json", "User-Agent": f"wikivectors-python/{__version__}", **(headers or {})}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     data = None
