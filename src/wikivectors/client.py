@@ -82,6 +82,15 @@ class WikiVectors:
         return self._request("GET", "/v1/pages/" + urllib.parse.quote(title, safe="") + "/facts",
                              params=_drop_none({"as_of": as_of}))
 
+    def tables(self, title):
+        """A page's tables as columns and rows (GET /v1/pages/{title}/tables).
+
+        Each table has section, caption, columns and rows (lists of cell text, merged
+        cells filled in); rows_total shows when a table was cut at 1,000 rows. A page
+        read for the first time can come back with status "pending": retry shortly.
+        """
+        return self._request("GET", "/v1/pages/" + urllib.parse.quote(title, safe="") + "/tables")
+
     def identify(self, name, hint=None, kind=None):
         """Which page a name means, e.g. ("Michael Jordan", hint="professor") (POST /v1/identify)."""
         return self._request("POST", "/v1/identify", _drop_none({"name": name, "hint": hint, "kind": kind}))
