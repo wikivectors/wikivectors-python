@@ -21,6 +21,9 @@ PASSAGE = {
 }
 
 
+CSV_BODY = 'Ward,Note\r\nAdachi,"big, north"\r\n'
+
+
 class Fake(BaseHTTPRequestHandler):
     calls = []
 
@@ -51,6 +54,21 @@ class Fake(BaseHTTPRequestHandler):
         path = self._record()
         if path.endswith("/facts"):
             self._reply(200, {"title": "Ada Lovelace", "status": "ok", "infobox": {"born": "1815"}})
+        elif path.endswith("/tables") and "format=csv" in self.path:
+            if "Pending" in path:
+                self._reply(503, {"error": {"code": "pending", "message": "We are still reading this page's tables.", "request_id": "r9"}})
+                return
+            data = CSV_BODY.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/csv; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Wikipedia-Revision", "123")
+            self.send_header("X-Wikipedia-Permalink", "https://en.wikipedia.org/w/index.php?oldid=123")
+            self.send_header("X-Attribution", "Wikipedia contributors, CC BY-SA 4.0, https://en.wikipedia.org/w/index.php?oldid=123")
+            self.send_header("X-Rows-Total", "1")
+            self.send_header("X-Tables-Total", "4")
+            self.end_headers()
+            self.wfile.write(data)
         elif path.endswith("/tables"):
             self._reply(200, {"title": "Tokyo", "status": "ok", "tables": [{"columns": ["Ward"], "rows": [["Adachi"]]}]})
         elif path == "/v1/changes":
@@ -165,6 +183,28 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(self.wv.tables("AC/DC (band)")["tables"][0]["rows"], [["Adachi"]])
         self.assertEqual(self.last()["path"], "/v1/pages/AC%2FDC%20%28band%29/tables")
         self.assertEqual(self.last()["query"], {})
+
+    def test_tables_one_table_goes_in_the_query(self):
+        self.wv.tables("Tokyo", table=2)
+        self.assertEqual(self.last()["query"], {"table": "2"})
+
+    def test_table_csv_returns_text_and_citation(self):
+        out = self.wv.table_csv("Tokyo", table=3)
+        self.assertEqual(self.last()["path"], "/v1/pages/Tokyo/tables")
+        self.assertEqual(self.last()["query"], {"table": "3", "format": "csv"})
+        self.assertEqual(out["csv"], CSV_BODY)
+        self.assertEqual(out["revision_id"], 123)
+        self.assertEqual(out["permalink"], "https://en.wikipedia.org/w/index.php?oldid=123")
+        self.assertTrue(out["attribution"].startswith("Wikipedia contributors"))
+        self.assertEqual((out["rows_total"], out["tables_total"]), (1, 4))
+        import csv, io
+        self.assertEqual(list(csv.reader(io.StringIO(out["csv"]))), [["Ward", "Note"], ["Adachi", "big, north"]])
+
+    def test_table_csv_pending_raises(self):
+        with self.assertRaises(WikiVectorsError) as e:
+            self.wv.table_csv("Pending page")
+        self.assertEqual((e.exception.status, e.exception.code), (503, "pending"))
+        self.assertEqual(self.last()["query"], {"table": "1", "format": "csv"})
 
     def test_similar_by_title_or_passage(self):
         out = self.wv.similar("Ada Lovelace", limit=5)
