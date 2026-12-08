@@ -30,6 +30,9 @@ PAGE = {
 }
 
 
+CSV_BODY = 'Name,Population\r\nAdachi,"674,067"\r\n'
+
+
 class Fake(BaseHTTPRequestHandler):
     calls = []
     keyless_reply = None  # set to a tool result dict to override
@@ -55,6 +58,18 @@ class Fake(BaseHTTPRequestHandler):
                                   {"section": "Area", "label": "Metro", "value": "13,452 km2"},
                                   {"label": "Demonym", "value": "Tokyoite"},
                               ]}})
+        elif "/tables?" in self.path and "format=csv" in self.path:
+            data = CSV_BODY.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/csv; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Attribution", "Wikipedia contributors, CC BY-SA 4.0, https://en.wikipedia.org/w/index.php?oldid=33")
+            self.end_headers()
+            self.wfile.write(data)
+        elif "/tables?" in self.path:
+            self._reply(200, {"title": "Tokyo", "found": True, "status": "ok", "permalink": "https://en.wikipedia.org/w/index.php?oldid=33",
+                              "table": 2, "tables_total": 2,
+                              "tables": [{"section": "Climate", "columns": [], "rows": [["Jan", "10"]]}]})
         elif self.path.endswith("/tables"):
             self._reply(200, {"title": "Tokyo", "found": True, "status": "ok", "permalink": "https://en.wikipedia.org/w/index.php?oldid=33",
                               "tables": [
@@ -199,6 +214,19 @@ class CliTest(unittest.TestCase):
         self.assertNotIn("Arakawa", out)
         self.assertIn("(1 of 1,500 rows)", out)
         self.assertIn("Jan | 10\n", out)
+
+    def test_tables_table_flag_asks_for_one_table_and_keeps_its_number(self):
+        code, out, _ = self.run_cli("tables", "Tokyo", "--table", "2", key="wv_live_x")
+        self.assertEqual(code, 0)
+        self.assertEqual(Fake.calls[-1]["path"], "/v1/pages/Tokyo/tables?table=2")
+        self.assertIn("[2] Climate\nJan | 10\n", out)
+
+    def test_tables_csv_prints_csv_and_credit_on_stderr(self):
+        code, out, err = self.run_cli("tables", "Tokyo", "--csv", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.calls[-1]["path"], "/v1/pages/Tokyo/tables?table=1&format=csv")
+        self.assertEqual(out, CSV_BODY)
+        self.assertIn("oldid=33", err)
 
     def test_bad_key_exits_1_with_the_message(self):
         code, out, err = self.run_cli("search", "x", key="bad")
