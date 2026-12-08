@@ -30,6 +30,9 @@ class NeedsKey(Exception):
     pass
 
 
+CSV = object()  # _run's "show" for tables --csv: print the CSV as is
+
+
 def main(argv=None, stdout=None, stderr=None, env=None):
     """Run the command. Returns the exit code: 0 ok, 1 the API said no, 2 bad usage."""
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -67,6 +70,18 @@ def main(argv=None, stdout=None, stderr=None, env=None):
         print(f"wikivectors: can't reach {base}: {e}", file=stderr)
         return 1
 
+    if show is CSV:
+        # Bytes as sent (CRLF rows), so > file.csv is a clean CSV on Windows too.
+        buf = getattr(stdout, "buffer", None)
+        if buf is not None:
+            stdout.flush()
+            buf.write(data["csv"].encode("utf-8"))
+            buf.flush()
+        else:
+            stdout.write(data["csv"])
+        if data.get("attribution"):
+            print(f"Source: {data['attribution']}", file=stderr)
+        return 0
     if args.json:
         print(json.dumps(data, ensure_ascii=False, indent=2), file=stdout)
     else:
@@ -101,7 +116,9 @@ def _run(args, text, key, base):
     if args.cmd == "page":
         return wv.pages(text, full=args.full), _show_pages
     if args.cmd == "tables":
-        return wv.tables(text), lambda t: _show_tables(t, args.rows)
+        if args.csv:
+            return wv.table_csv(text, table=args.table or 1), CSV
+        return wv.tables(text, table=args.table), lambda t: _show_tables(t, args.rows)
     return wv.facts(text, as_of=args.as_of), _show_facts
 
 
@@ -214,7 +231,7 @@ def _show_tables(t, max_rows=20):
     if not tables:
         return f"{t.get('title', '')}: no tables" + (f" ({t['status']})." if t.get("status") not in (None, "ok", "none") else ".")
     out = []
-    for i, x in enumerate(tables, 1):
+    for i, x in enumerate(tables, t.get("table") or 1):
         head = " › ".join(p for p in (x.get("caption"), x.get("section")) if p)
         lines = [f"[{i}] {head}".rstrip()]
         if x.get("columns"):
@@ -262,6 +279,8 @@ def _parser():
     f.add_argument("--as-of", help="the infobox as it was on a date, e.g. 2020-06-01")
     tb = cmd("tables", "a page's tables as columns and rows (needs a key)", "TITLE")
     tb.add_argument("--rows", type=int, default=20, help="rows to print per table (default 20; -1 for all, or use --json)")
+    tb.add_argument("--table", type=int, help="only table N (1 is the first)")
+    tb.add_argument("--csv", action="store_true", help="print one table as CSV (table 1 unless --table); the credit line goes to stderr")
     return p
 
 
