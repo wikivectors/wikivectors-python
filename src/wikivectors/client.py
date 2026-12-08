@@ -50,6 +50,34 @@ class WikiVectors:
         """A short answer that cites its paragraphs, or answered=False (POST /v1/answer)."""
         return self._request("POST", "/v1/answer", _drop_none({"query": query, "options": options}))
 
+    def checks(self, checks, type=None):
+        """Several typed questions in one call, each a cited answer (POST /v1/answer with checks).
+
+        checks is a list of dicts ({"name", "question", "type", "options"}) or plain
+        question strings, or a dict of name -> question. type ("yes_no", "choice",
+        "number" or "text") is the default for checks that don't give one. Up to 10;
+        each costs 5 searches, and one that fails is not charged. Returns the reply:
+        checks (same order, each with value, answer, detail and sources), answered,
+        searches_charged.
+
+            r = wv.checks({"alive": "Is Ada Lovelace alive?"}, type="yes_no")
+            r["checks"][0]["value"]  # False
+        """
+        if isinstance(checks, dict):
+            checks = [{"name": k, "question": q} for k, q in checks.items()]
+        out = []
+        for c in checks:
+            c = {"question": c} if isinstance(c, str) else dict(c)
+            if type and "type" not in c:
+                c["type"] = type
+            out.append(_drop_none(c))
+        url = self.base_url + "/v1/answer"
+        return _call("POST", url, {"checks": out}, self._timeout_for_checks(len(out)), api_key=self.api_key)[1]
+
+    def _timeout_for_checks(self, n):
+        # The server runs a few checks at a time; 10 checks can take ~20-30 s.
+        return max(self.timeout, 60 + 6 * n)
+
     def pages(self, titles=None, full=False, as_of=None, wikidata_ids=None):
         """Pages by title, one string or a list (POST /v1/pages). Returns the pages list.
 
