@@ -23,6 +23,7 @@ wikivectors answer "who won the 2026 FIFA World Cup"  # short answer + its sourc
 wikivectors facts Tokyo                              # the infobox, as label: value lines
 wikivectors facts "Joe Biden" --as-of 2020-06-01     # the infobox as it was that day
 wikivectors tables "List of tallest buildings"      # each table as columns and rows (--rows N per table)
+wikivectors tables Tokyo --table 2 --csv > t.csv    # one table as a CSV file
 wikivectors page "Ada Lovelace" --full               # every paragraph, by section
 wikivectors search "arsenal head coach" -n 3 --max-age-days 30 --json
 ```
@@ -49,6 +50,8 @@ wv.pages(["Ada Lovelace", "Alan Turing"])            # whole pages
 wv.facts("Ada Lovelace")                             # infobox as JSON: born, died, known for...
 wv.facts("Joe Biden", as_of="2020-06-01")            # the infobox as Wikipedia had it on that day
 wv.tables("List of tallest buildings")               # tables as columns + rows, with section and caption
+wv.tables("Tokyo", table=2)                          # just the 2nd table (tables_total says how many)
+out = wv.table_csv("Tokyo", table=2)                 # one table as CSV: pd.read_csv(io.StringIO(out["csv"]))
 wv.pages("Joe Biden", as_of="2020-06-01")            # the page as it was then (1-5 titles)
 wv.pages(wikidata_ids=["Q42"])                       # by Wikidata id (Douglas Adams)
 wv.identify("Michael Jordan", hint="professor, machine learning")
