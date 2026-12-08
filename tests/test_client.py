@@ -92,6 +92,12 @@ class Fake(BaseHTTPRequestHandler):
             self._reply(401, {"error": {"code": "invalid_api_key", "message": "That key is not valid.", "request_id": "r2"}})
         elif path == "/v1/search":
             self._reply(200, {"results": [PASSAGE]})
+        elif path == "/v1/answer" and "checks" in body:
+            self._reply(200, {"checks": [{"name": c.get("name", "check_1"), "question": c["question"], "type": c.get("type", "text"),
+                                          "answered": True, "value": True, "answer": "Yes", "detail": "Yes [1].",
+                                          "no_answer_reason": None, "sources": [dict(PASSAGE, ref=1)]} for c in body["checks"]],
+                              "answered": len(body["checks"]), "searches_charged": 5 * len(body["checks"]), "mode": "hybrid",
+                              "index_synced_at": None, "request_id": "r3"})
         elif path == "/v1/answer":
             self._reply(200, {"answer": "Spain", "answered": True, "sources": [PASSAGE]})
         elif path == "/v1/pages":
@@ -146,6 +152,28 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(self.last()["body"], {"query": "who won"})
         self.wv.answer("who won", options=["Spain", "Argentina"])
         self.assertEqual(self.last()["body"], {"query": "who won", "options": ["Spain", "Argentina"]})
+
+    def test_checks_sends_typed_questions(self):
+        out = self.wv.checks([
+            {"name": "alive", "question": "Is Ada Lovelace alive?", "type": "yes_no"},
+            {"name": "field", "question": "Her field?", "type": "choice", "options": ["math", "law"]},
+        ])
+        self.assertEqual(self.last()["path"], "/v1/answer")
+        self.assertEqual(self.last()["body"], {"checks": [
+            {"name": "alive", "question": "Is Ada Lovelace alive?", "type": "yes_no"},
+            {"name": "field", "question": "Her field?", "type": "choice", "options": ["math", "law"]},
+        ]})
+        self.assertEqual([c["name"] for c in out["checks"]], ["alive", "field"])
+        self.assertEqual(out["searches_charged"], 10)
+
+    def test_checks_takes_plain_strings_and_a_dict(self):
+        self.wv.checks(["Who won?"])
+        self.assertEqual(self.last()["body"], {"checks": [{"question": "Who won?"}]})
+        self.wv.checks({"alive": "Is Ada Lovelace alive?"}, type="yes_no")
+        self.assertEqual(self.last()["body"], {"checks": [{"name": "alive", "question": "Is Ada Lovelace alive?", "type": "yes_no"}]})
+
+    def test_checks_waits_longer_than_one_answer(self):
+        self.assertGreaterEqual(self.wv._timeout_for_checks(10), 90)
 
     def test_pages_accepts_one_title_or_many(self):
         self.assertEqual(self.wv.pages("Ada Lovelace"), [{"title": "Ada Lovelace"}])
