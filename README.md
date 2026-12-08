@@ -46,6 +46,8 @@ for p in wv.search("who won the 2026 FIFA World Cup", limit=3):
 ```python
 wv.search("who coaches Arsenal", max_age_days=30)   # only pages edited in the last 30 days
 wv.answer("who won the 2026 FIFA World Cup")       # short answer + sources, or answered=False
+wv.checks({"alive": "Is Ada Lovelace alive?"}, type="yes_no")  # many typed questions in one call, each cited
+wv.checks([{"name": "born", "question": "Year Ada Lovelace was born?", "type": "number"}])  # value 1815
 wv.pages(["Ada Lovelace", "Alan Turing"])            # whole pages
 wv.facts("Ada Lovelace")                             # infobox as JSON: born, died, known for...
 wv.facts("Joe Biden", as_of="2020-06-01")            # the infobox as Wikipedia had it on that day
