@@ -82,14 +82,42 @@ class WikiVectors:
         return self._request("GET", "/v1/pages/" + urllib.parse.quote(title, safe="") + "/facts",
                              params=_drop_none({"as_of": as_of}))
 
-    def tables(self, title):
+    def tables(self, title, table=None):
         """A page's tables as columns and rows (GET /v1/pages/{title}/tables).
 
         Each table has section, caption, columns and rows (lists of cell text, merged
         cells filled in); rows_total shows when a table was cut at 1,000 rows. A page
         read for the first time can come back with status "pending": retry shortly.
+        table=2 gives only the second table (tables count from 1); tables_total says
+        how many the page has.
         """
-        return self._request("GET", "/v1/pages/" + urllib.parse.quote(title, safe="") + "/tables")
+        return self._request("GET", "/v1/pages/" + urllib.parse.quote(title, safe="") + "/tables",
+                             params=_drop_none({"table": table}))
+
+    def table_csv(self, title, table=1):
+        """One table as CSV text: the column names, then the rows (format=csv).
+
+        Returns {"csv", "revision_id", "permalink", "attribution", "rows_total",
+        "tables_total"}; keep the attribution with the data (CC BY-SA). For pandas:
+        pd.read_csv(io.StringIO(out["csv"])). A page we are still reading raises
+        WikiVectorsError with code "pending" (not counted): retry in a minute.
+        """
+        url = (self.base_url + "/v1/pages/" + urllib.parse.quote(title, safe="") + "/tables?"
+               + urllib.parse.urlencode({"table": table, "format": "csv"}))
+        _, text, h = _call("GET", url, None, self.timeout, api_key=self.api_key, text=True)
+
+        def num(name):
+            v = h.get(name)
+            return int(v) if v and v.isdigit() else None
+
+        return {
+            "csv": text,
+            "revision_id": num("X-Wikipedia-Revision"),
+            "permalink": h.get("X-Wikipedia-Permalink"),
+            "attribution": h.get("X-Attribution"),
+            "rows_total": num("X-Rows-Total"),
+            "tables_total": num("X-Tables-Total"),
+        }
 
     def identify(self, name, hint=None, kind=None):
         """Which page a name means, e.g. ("Michael Jordan", hint="professor") (POST /v1/identify)."""
@@ -171,11 +199,15 @@ def request_key(email, app, on_code=None, base_url=DEFAULT_BASE_URL, wait=900, t
             raise WikiVectorsError(408, "timeout", f"No approval after {waited} seconds. Ask again with request_key.")
 
 
-def _call(method, url, body, timeout, api_key=None, raw=False, headers=None):
-    """One HTTP call. Returns (status, json). Errors raise WikiVectorsError, unless raw: then (status, body) comes back."""
+def _call(method, url, body, timeout, api_key=None, raw=False, headers=None, text=False):
+    """One HTTP call. Returns (status, json). Errors raise WikiVectorsError, unless raw: then (status, body) comes back.
+
+    text=True returns (status, body text, response headers) instead, for CSV.
+    """
     from . import __version__
 
-    headers = {"Accept": "application/json", "User-Agent": f"wikivectors-python/{__version__}", **(headers or {})}
+    accept = "text/csv, application/json" if text else "application/json"
+    headers = {"Accept": accept, "User-Agent": f"wikivectors-python/{__version__}", **(headers or {})}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     data = None
@@ -185,6 +217,8 @@ def _call(method, url, body, timeout, api_key=None, raw=False, headers=None):
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
+            if text:
+                return r.status, r.read().decode("utf-8"), r.headers
             return r.status, json.loads(r.read() or b"null")
     except urllib.error.HTTPError as e:
         text = e.read()
