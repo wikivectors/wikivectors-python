@@ -24,6 +24,9 @@ PASSAGE = {
 CSV_BODY = 'Ward,Note\r\nAdachi,"big, north"\r\n'
 
 
+BUSY = {}  # query -> how many 429s/503s are left before it answers
+
+
 class Fake(BaseHTTPRequestHandler):
     calls = []
 
@@ -90,6 +93,12 @@ class Fake(BaseHTTPRequestHandler):
         path = self._record(body)
         if self.headers.get("Authorization") == "Bearer bad":
             self._reply(401, {"error": {"code": "invalid_api_key", "message": "That key is not valid.", "request_id": "r2"}})
+        elif path == "/v1/search" and BUSY.get(body.get("query"), 0) > 0:
+            BUSY[body["query"]] -= 1
+            code, status, wait = {"busy": ("rate_limited", 429, 1), "down": ("search_unavailable", 503, 2),
+                                  "slow": ("rate_limited", 429, 600), "broken": ("server_error", 500, 5)}[body["query"]]
+            self._reply(status, {"error": {"code": code, "message": "Try again.", "request_id": "r5",
+                                           "retryable": True, "retry_after": wait}})
         elif path == "/v1/search":
             self._reply(200, {"results": [PASSAGE]})
         elif path == "/v1/answer" and "checks" in body:
@@ -275,6 +284,47 @@ class ClientTest(unittest.TestCase):
             wv.search("x")
         self.assertEqual((e.exception.status, e.exception.code, e.exception.request_id), (401, "invalid_api_key", "r2"))
         self.assertIn("That key is not valid.", str(e.exception))
+
+    def test_error_says_if_a_retry_can_help(self):
+        BUSY["busy"] = 99
+        wv = WikiVectors(api_key="wv_live_test", base_url=self.base, max_retries=0)
+        with self.assertRaises(WikiVectorsError) as e:
+            wv.search("busy")
+        self.assertEqual((e.exception.code, e.exception.retryable, e.exception.retry_after), ("rate_limited", True, 1))
+        bad = WikiVectors(api_key="bad", base_url=self.base)
+        with self.assertRaises(WikiVectorsError) as e:
+            bad.search("x")
+        self.assertEqual((e.exception.retryable, e.exception.retry_after), (False, None))
+
+    def test_busy_moments_retry_by_themselves(self):
+        waits = []
+        wv = WikiVectors(api_key="wv_live_test", base_url=self.base, sleep=waits.append)
+        for q, wait in (("busy", 1), ("down", 2)):
+            BUSY[q] = 2
+            Fake.calls.clear()
+            waits.clear()
+            self.assertEqual(wv.search(q)[0]["title"], "2026 FIFA World Cup")
+            self.assertEqual((len(Fake.calls), waits), (3, [wait, wait]))
+
+    def test_retries_stop_after_max_retries(self):
+        BUSY["busy"] = 99
+        waits = []
+        wv = WikiVectors(api_key="wv_live_test", base_url=self.base, max_retries=2, sleep=waits.append)
+        with self.assertRaises(WikiVectorsError) as e:
+            wv.search("busy")
+        self.assertEqual((e.exception.code, len(Fake.calls), len(waits)), ("rate_limited", 3, 2))
+
+    def test_no_retry_for_long_waits_or_calls_that_may_have_run(self):
+        waits = []
+        wv = WikiVectors(api_key="wv_live_test", base_url=self.base, sleep=waits.append)
+        for q in ("slow", "broken"):  # 600 s is too long to wait inside a call; a 500 may have done the work
+            BUSY[q] = 1
+            Fake.calls.clear()
+            with self.assertRaises(WikiVectorsError) as e:
+                wv.search(q)
+            self.assertTrue(e.exception.retryable)
+            self.assertEqual((len(Fake.calls), waits), (1, []))
+            BUSY[q] = 0
 
     def test_non_json_error_still_raises(self):
         with self.assertRaises(WikiVectorsError) as e:
