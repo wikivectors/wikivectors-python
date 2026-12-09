@@ -40,8 +40,22 @@ def main(argv=None, stdout=None, stderr=None, env=None):
     stderr = stderr or _utf8(sys.stderr)
     env = os.environ if env is None else env
 
+    # --key and --json belong to each command, but people put them first:
+    # `wikivectors --key X answer ...`. Move them after the command word.
+    front = []
+    while argv:
+        if argv[0] == "--json" or argv[0].startswith("--key="):
+            front.append(argv.pop(0))
+        elif argv[0] == "--key" and len(argv) > 1:
+            front += [argv.pop(0), argv.pop(0)]
+        else:
+            break
     if argv and argv[0] not in COMMANDS and not argv[0].startswith("-"):
         argv.insert(0, "search")  # wikivectors "a question" means search
+    if argv and argv[0] in COMMANDS:
+        argv[1:1] = front
+    else:
+        argv = front + argv  # nothing to move them after: let argparse say what's wrong
     parser = _parser()
     if not argv:
         parser.print_help(stdout)
