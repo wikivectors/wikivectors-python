@@ -28,6 +28,8 @@ wikivectors page "Ada Lovelace" --full               # every paragraph, by secti
 wikivectors search "arsenal head coach" -n 3 --max-age-days 30 --json
 ```
 
+For scripts: exit code 0 = found, 1 = the API said no or no such page (the message on stderr says what to try), 2 = a key is needed or the command is wrong.
+
 Every paragraph comes with its Wikipedia link, the revision it came from and its license (CC BY-SA 4.0).
 
 ## Search
