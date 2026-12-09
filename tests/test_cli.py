@@ -162,6 +162,39 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(Fake.calls[-1]["body"], {"query": "who designed the Eiffel Tower"})
 
+    def test_misspelled_command_still_searches_but_says_did_you_mean(self):
+        # `wikivectors serch x` used to search "serch x" with no word on why.
+        for typo, cmd in (("serch", "search"), ("anwser", "answer"), ("fact", "facts"), ("table", "tables")):
+            code, out, err = self.run_cli(typo, "Tokyo", key="wv_live_x")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(Fake.calls[-1]["body"], {"query": f"{typo} Tokyo"})
+            self.assertIn(f'Searched for "{typo} Tokyo"', err)
+            self.assertIn(f'Did you mean: wikivectors {cmd} "Tokyo"', err)
+
+    def test_api_only_call_names_say_the_cli_has_no_such_command(self):
+        # `wikivectors similar "Ada Lovelace"` used to search "similar Ada Lovelace".
+        for word, method in (("similar", "similar"), ("identify", "identify"), ("titles", "titles"),
+                             ("changes", "changes"), ("checks", "checks")):
+            code, out, err = self.run_cli(word, "Ada Lovelace", key="wv_live_x")
+            self.assertEqual(code, 0, err)
+            self.assertIn(f'Searched for "{word} Ada Lovelace"', err)
+            self.assertIn(f"has no {word} command", err)
+            self.assertIn(f"wv.{method}(", err)
+            self.assertIn(f"https://wikivectors.com/docs#{word}", err)
+
+    def test_hint_leaves_out_flags_and_their_values(self):
+        code, out, err = self.run_cli("serch", "Tokyo", "-n", "1", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        self.assertIn('Searched for "serch Tokyo"', err)
+        self.assertIn('Did you mean: wikivectors search "Tokyo")', err)
+
+    def test_plain_questions_get_no_did_you_mean(self):
+        for q in ("who designed the Eiffel Tower", "Tokyo", "tablet computers", "facsimile machines"):
+            code, out, err = self.run_cli(q, key="wv_live_x")
+            self.assertEqual(code, 0, err)
+            self.assertNotIn("Did you mean", err)
+            self.assertNotIn("Searched for", err)
+
     def test_key_and_json_before_the_command_work(self):
         # `wikivectors --key X answer ...` used to fail: "invalid choice: 'X'".
         code, out, err = self.run_cli("--key", "wv_live_k", "answer", "who designed the Eiffel Tower")
