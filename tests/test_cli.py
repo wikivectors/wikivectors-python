@@ -221,6 +221,63 @@ class CliTest(unittest.TestCase):
         self.assertIn("unknown option -n", err)
         self.assertIn('wikivectors search -n 3 "Tokyo"', err)
 
+    def test_wrong_option_inside_a_command_names_the_right_one(self):
+        # `wikivectors facts Tokyo --as_of 2020-01-01` said only "unrecognized arguments".
+        code, out, err = self.run_cli("facts", "Tokyo", "--as_of", "2020-01-01", key="wv_live_x")
+        self.assertEqual(code, 2)
+        self.assertEqual(Fake.calls, [])
+        self.assertNotIn("unrecognized arguments", err)
+        self.assertIn("wikivectors facts: no option --as_of", err)
+        self.assertIn("Did you mean --as-of?", err)
+        for cmd, opt in (("search", "--limt"), ("tables", "--rws"), ("tables", "--cvs"), ("search", "--max_age_days")):
+            code, out, err = self.run_cli(cmd, "Tokyo", opt, key="wv_live_x")
+            self.assertEqual(code, 2, (cmd, opt))
+            self.assertIn(f"wikivectors {cmd}: no option {opt}", err)
+            self.assertIn("Did you mean --", err, (cmd, opt))
+
+    def test_option_of_another_command_says_which(self):
+        # `wikivectors search Tokyo --full`: --full is a page option.
+        code, out, err = self.run_cli("search", "Tokyo", "--full", key="wv_live_x")
+        self.assertEqual(code, 2)
+        self.assertEqual(Fake.calls, [])
+        self.assertIn("wikivectors search: no option --full", err)
+        self.assertIn('--full is for page: wikivectors page "Tokyo" --full', err)
+        code, out, err = self.run_cli("page", "Tokyo", "-n", "3", key="wv_live_x")
+        self.assertEqual(code, 2)
+        self.assertIn('-n is for search: wikivectors search "Tokyo" -n 3', err)
+        code, out, err = self.run_cli("answer", "who won", "--as-of", "2020-01-01", key="wv_live_x")
+        self.assertIn('--as-of is for facts', err)
+
+    def test_unknown_option_lists_the_commands_options(self):
+        code, out, err = self.run_cli("page", "--bogus", "Tokyo", key="wv_live_x")
+        self.assertEqual(code, 2)
+        self.assertIn("wikivectors page: no option --bogus.", err)
+        self.assertIn("page options: --full, --json, --key KEY", err)
+        self.assertIn("wikivectors page --help", err)
+        self.assertNotIn("Did you mean", err)
+
+    def test_missing_title_gives_an_example(self):
+        for cmd, example in (("search", 'wikivectors search "who designed the Eiffel Tower"'),
+                             ("answer", 'wikivectors answer "who designed the Eiffel Tower"'),
+                             ("page", 'wikivectors page "Ada Lovelace"'),
+                             ("facts", "wikivectors facts Tokyo"),
+                             ("tables", 'wikivectors tables "List of tallest buildings"')):
+            code, out, err = self.run_cli(cmd, key="wv_live_x")
+            self.assertEqual(code, 2, cmd)
+            self.assertNotIn("arguments are required", err)
+            self.assertIn(f"wikivectors {cmd}: say ", err)
+            self.assertIn(example, err)
+        # Options but no words: same note.
+        code, out, err = self.run_cli("search", "--limit", "3", key="wv_live_x")
+        self.assertIn("wikivectors search: say what to look for", err)
+
+    def test_bad_number_keeps_argparse_message_without_the_usage_block(self):
+        code, out, err = self.run_cli("search", "-n", "abc", "Tokyo", key="wv_live_x")
+        self.assertEqual(code, 2)
+        self.assertIn("invalid int value: 'abc'", err)
+        self.assertNotIn("usage:", err)
+        self.assertIn("wikivectors search --help", err)
+
     def test_hint_leaves_out_flags_and_their_values(self):
         code, out, err = self.run_cli("serch", "Tokyo", "-n", "1", key="wv_live_x")
         self.assertEqual(code, 0, err)
