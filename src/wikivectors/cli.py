@@ -12,6 +12,7 @@ WIKIVECTORS_KEY (free key, 1,000 searches a month) for everything else.
 
 import argparse
 import contextlib
+import io
 import json
 import os
 import re
@@ -50,6 +51,7 @@ def main(argv=None, stdout=None, stderr=None, env=None):
             front += [argv.pop(0), argv.pop(0)]
         else:
             break
+    first = argv[0] if argv else ""
     bare = bool(argv) and argv[0] not in COMMANDS and not argv[0].startswith("-")
     if bare:
         argv.insert(0, "search")  # wikivectors "a question" means search
@@ -61,11 +63,16 @@ def main(argv=None, stdout=None, stderr=None, env=None):
     if not argv:
         parser.print_help(stdout)
         return 2
+    errbuf = io.StringIO()
     try:
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(errbuf):
             args = parser.parse_args(argv)
     except SystemExit as e:
-        return int(e.code or 0)
+        code = int(e.code or 0)
+        note = _usage_note(first, argv, bare) if code == 2 else ""
+        print(note, file=stderr) if note else stderr.write(errbuf.getvalue())
+        return code
+    stderr.write(errbuf.getvalue())
 
     key = args.key or env.get("WIKIVECTORS_KEY", "")
     base = (env.get("WIKIVECTORS_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
@@ -120,21 +127,50 @@ def main(argv=None, stdout=None, stderr=None, env=None):
 API_ONLY = ("similar", "identify", "titles", "changes", "checks", "watches")
 
 
-def _command_hint(words):
-    """A note for `wikivectors serch x` or `wikivectors similar X`, which run as a search."""
+WHAT = {"search": "QUESTION", "answer": "QUESTION", "page": "TITLE", "facts": "TITLE", "tables": "TITLE"}
+COMMAND_LIST = "Commands: " + ", ".join(COMMANDS) + "."
+
+
+def _not_a_command(word, rest="", lead="The command line has no {w} command: in"):
+    """What to say when `word` looks like a command we don't have ("" if it doesn't)."""
     import difflib
 
-    word, rest = words[0], " ".join(words[1:]).strip()
-    if not rest or " " in word:
-        return ""
     low = word.lower()
-    searched = f'(Searched for "{word} {rest}".'
+    if " " in word:
+        return ""
     if low in API_ONLY:
-        return (f"{searched} The command line has no {low} command: in Python use wv.{low}(...), "
-                f"see https://wikivectors.com/docs#{low})")
+        return (lead.format(w=low) + f" Python use wv.{low}(...), "
+                f"see https://wikivectors.com/docs#{low}")
     close = difflib.get_close_matches(low, COMMANDS, n=1, cutoff=0.8)
     if close:
-        return f'{searched} Did you mean: wikivectors {close[0]} "{rest}")'
+        return f"Did you mean: wikivectors {close[0]} " + (f'"{rest}"' if rest else WHAT[close[0]])
+    return ""
+
+
+def _command_hint(words):
+    """A note for `wikivectors serch x` or `wikivectors similar X`, which run as a search."""
+    rest = " ".join(words[1:]).strip()
+    note = _not_a_command(words[0], rest)
+    if not note:
+        return ""
+    return f'(Searched for "{" ".join(words).strip()}". {note})'
+
+
+def _usage_note(first, argv, bare):
+    """A plain error for usage argparse would explain badly ("" = keep argparse's)."""
+    if bare:
+        note = _not_a_command(first, lead="In")
+        if note:
+            return f'wikivectors: there is no "{first}" command. {note}. {COMMAND_LIST}'
+        return ""
+    if first.startswith("-") and first not in ("-h", "--help", "--version"):
+        opts = argv[argv.index(first):]
+        words = [a for a in opts[1:] if not a.startswith("-")]
+        example = 'wikivectors search -n 3 "who designed the Eiffel Tower"'
+        if first in ("-n", "--limit", "--max-age-days") and len(words) >= 2:
+            example = f'wikivectors search {first} {words[0]} "{" ".join(words[1:])}"'
+        return (f"wikivectors: unknown option {first}. Options go after the command, e.g. {example}. "
+                f"{COMMAND_LIST} See wikivectors --help.")
     return ""
 
 
