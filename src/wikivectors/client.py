@@ -1,5 +1,7 @@
 """A small client for the WikiVectors API. Standard library only."""
 
+import functools
+import inspect
 import json
 import os
 import socket
@@ -225,6 +227,47 @@ class WikiVectors:
                 if attempt >= self.max_retries or e.code not in RETRY_CODES or wait > MAX_RETRY_WAIT:
                     raise
                 self._sleep(wait)
+
+
+
+# Names people guess, from other search APIs and from our JS SDK (camelCase).
+LIMIT_GUESSES = ("k", "n", "top_k", "topk", "top_n", "topn", "count", "max", "max_results",
+                 "maxresults", "num_results", "numresults", "size", "results")
+KEY_GUESSES = ("key", "apikey", "token", "wikivectors_key", "wikivectorskey")
+GUESSES = {"limit": LIMIT_GUESSES, "api_key": KEY_GUESSES, "query": ("q", "question", "text", "prompt", "input"),
+           "base_url": ("url", "base", "endpoint", "host", "baseurl")}
+
+
+def _option_hint(name, allowed):
+    """The right keyword for a wrong one, or None."""
+    plain = name.lower().replace("_", "")
+    for a in allowed:
+        if a.replace("_", "") == plain:
+            return a
+    for right, guesses in GUESSES.items():
+        if right in allowed and (name.lower() in guesses or plain in guesses):
+            return right
+    return None
+
+
+def _check_options(fn, label):
+    """Wrap fn so a wrong keyword raises TypeError naming the right one, on every Python version."""
+    allowed = [n for n in inspect.signature(fn).parameters if n != "self"]
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        for name in kwargs:
+            if name not in allowed:
+                right = _option_hint(name, allowed)
+                tip = f"Did you mean {right}=?" if right else f"Its options: {', '.join(allowed)}."
+                raise TypeError(f'{label}() has no option "{name}". {tip} Docs: https://pypi.org/project/wikivectors/')
+        return fn(*args, **kwargs)
+    return wrapper
+
+
+for _name, _fn in list(vars(WikiVectors).items()):
+    if callable(_fn) and (not _name.startswith("_") or _name == "__init__"):
+        setattr(WikiVectors, _name, _check_options(_fn, "WikiVectors" if _name == "__init__" else _name))
 
 
 def request_key(email, app, on_code=None, base_url=DEFAULT_BASE_URL, wait=900, timeout=30, sleep=time.sleep):
