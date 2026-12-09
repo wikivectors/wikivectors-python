@@ -74,7 +74,11 @@ key = request_key("ada@example.com", "My Notebook")   # prints the code, waits u
 wv = WikiVectors(api_key=key)
 ```
 
-Errors raise `WikiVectorsError` with `.status`, `.code`, `.message` and `.request_id`.
+Errors raise `WikiVectorsError` with `.status`, `.code`, `.message`, `.request_id`, `.retryable` and `.retry_after`.
+`retryable` is True when the same call can work later, after `retry_after` seconds.
+When we are busy (`rate_limited`, `search_unavailable`) the client waits and tries again
+by itself, up to 2 times; those calls never ran, so nothing is charged twice.
+`WikiVectors(max_retries=0)` turns that off.
 
 ## LangChain
 
