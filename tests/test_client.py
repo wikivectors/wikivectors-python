@@ -393,6 +393,35 @@ class ClientTest(unittest.TestCase):
             wv.search("x")
         self.assertEqual((e.exception.status, e.exception.code), (0, "connection_error"))
         self.assertEqual(waits, [])
+        # Plain words, not "[Errno 11001] getaddrinfo failed".
+        m = e.exception.message
+        self.assertIn("no-such-host.invalid", m)
+        self.assertIn("DNS", m)
+        self.assertIn("internet", m)
+        self.assertIn("https://wikivectors.com/health", m)
+        self.assertNotIn("Errno", m)
+        self.assertNotIn("getaddrinfo", m)
+
+    def test_network_failures_say_why_in_plain_words(self):
+        import ssl
+        import urllib.error
+        from unittest import mock
+        cases = [
+            # A connect timeout: the call never ran, so no "may have run" and no retry.
+            (urllib.error.URLError(TimeoutError("timed out")), "connection timed out"),
+            (urllib.error.URLError(ssl.SSLCertVerificationError(1, "certificate verify failed")), "certificate"),
+            (urllib.error.URLError(ConnectionResetError(10054, "reset")), "connection was cut"),
+        ]
+        for err, want in cases:
+            waits = []
+            wv = WikiVectors(api_key="wv_live_test", base_url="https://example.test", sleep=waits.append)
+            with mock.patch("urllib.request.urlopen", side_effect=err), self.assertRaises(WikiVectorsError) as e:
+                wv.search("x")
+            x = e.exception
+            self.assertEqual((x.status, x.code, x.retryable, waits), (0, "connection_error", False, []), want)
+            self.assertIn(want, x.message)
+            self.assertIn("internet", x.message)
+            self.assertNotIn("may have run", x.message)
 
     def test_timeout_is_a_wikivectors_error_and_not_retried(self):
         waits = []
