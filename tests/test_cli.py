@@ -162,6 +162,27 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(Fake.calls[-1]["body"], {"query": "who designed the Eiffel Tower"})
 
+    def test_key_and_json_before_the_command_work(self):
+        # `wikivectors --key X answer ...` used to fail: "invalid choice: 'X'".
+        code, out, err = self.run_cli("--key", "wv_live_k", "answer", "who designed the Eiffel Tower")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.calls[-1]["path"], "/v1/answer")
+        self.assertEqual(Fake.calls[-1]["auth"], "Bearer wv_live_k")
+        code, out, err = self.run_cli("--key=wv_live_k", "--json", "search", "eiffel")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.calls[-1]["auth"], "Bearer wv_live_k")
+        self.assertEqual(json.loads(out), [PASSAGE])
+        # With no command word it is still a search.
+        code, _, err = self.run_cli("--key", "wv_live_k", "who designed the Eiffel Tower")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.calls[-1]["path"], "/v1/search")
+        self.assertEqual(Fake.calls[-1]["body"], {"query": "who designed the Eiffel Tower"})
+
+    def test_key_with_no_value_says_so(self):
+        code, _, err = self.run_cli("--key")
+        self.assertEqual(code, 2)
+        self.assertIn("--key", err)
+
     def test_words_join_into_one_query(self):
         self.run_cli("search", "eiffel", "tower", "designer", key="wv_live_x")
         self.assertEqual(Fake.calls[-1]["body"]["query"], "eiffel tower designer")
