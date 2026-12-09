@@ -2,6 +2,7 @@
 
 import json
 import os
+import socket
 import time
 import urllib.error
 import urllib.parse
@@ -11,7 +12,10 @@ DEFAULT_BASE_URL = "https://wikivectors.com"
 
 
 # Errors where the API did not run the call, so trying again is safe and free.
-RETRY_CODES = ("rate_limited", "search_unavailable")
+# Calls that never ran: our busy replies, a restart gap at the front server, a refused connection.
+RETRY_CODES = ("rate_limited", "search_unavailable", "unavailable", "cannot_connect")
+# Seconds to wait before trying again after a restart gap or a refused connection.
+RESTART_WAIT = 2
 # Longest wait (seconds) a retry may take inside one call.
 MAX_RETRY_WAIT = 10
 
@@ -20,6 +24,7 @@ class WikiVectorsError(Exception):
     """The API said no. status is the HTTP code; code, message and request_id come from the error body.
 
     retryable is True when the same call can work later, after retry_after seconds.
+    When no reply came, status is 0 and code is cannot_connect, connection_error or timeout.
     """
 
     def __init__(self, status, code, message, request_id=None, retryable=False, retry_after=None):
@@ -269,6 +274,7 @@ def _call(method, url, body, timeout, api_key=None, raw=False, headers=None, tex
         data = json.dumps(body).encode()
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    host = urllib.parse.urlsplit(url).netloc
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             if text:
@@ -287,12 +293,27 @@ def _call(method, url, body, timeout, api_key=None, raw=False, headers=None, tex
         retry_after = err.get("retry_after")
         if not isinstance(retry_after, int) and (e.headers.get("Retry-After") or "").isdigit():
             retry_after = int(e.headers["Retry-After"])
+        code, retryable = err.get("code", "http_error"), bool(err.get("retryable"))
+        message = err.get("message") or text.decode("utf-8", "replace")[:200] or e.reason
+        if not err and e.code in (502, 503):
+            # The front server answered for us (we are restarting): the call never ran.
+            code, retryable, message = "unavailable", True, f"WikiVectors is restarting ({e.code}). Try again in a few seconds."
+            retry_after = retry_after if isinstance(retry_after, int) else RESTART_WAIT
+        elif not err and e.code == 504:
+            code, retryable, message = "timeout", True, "No reply in time (504). The call may have run; try again if you need it."
         raise WikiVectorsError(
-            e.code, err.get("code", "http_error"),
-            err.get("message") or text.decode("utf-8", "replace")[:200] or e.reason,
-            err.get("request_id"), bool(err.get("retryable")),
+            e.code, code, message, err.get("request_id"), retryable,
             retry_after if isinstance(retry_after, int) else None,
         ) from None
+    except (urllib.error.URLError, OSError) as e:
+        reason = getattr(e, "reason", e)
+        if isinstance(reason, (TimeoutError, socket.timeout)):
+            raise WikiVectorsError(0, "timeout", f"No reply from {host} in {timeout} s. The call may have run; "
+                                   "try again, or pass a bigger timeout.", retryable=True) from None
+        if isinstance(reason, ConnectionRefusedError):
+            raise WikiVectorsError(0, "cannot_connect", f"Could not connect to {host} (refused). Try again in a few seconds.",
+                                   retryable=True, retry_after=RESTART_WAIT) from None
+        raise WikiVectorsError(0, "connection_error", f"Could not reach {host}: {reason}") from None
 
 
 def _drop_none(d):
