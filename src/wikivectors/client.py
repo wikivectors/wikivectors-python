@@ -3,6 +3,7 @@
 import json
 import os
 import socket
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -307,13 +308,33 @@ def _call(method, url, body, timeout, api_key=None, raw=False, headers=None, tex
         ) from None
     except (urllib.error.URLError, OSError) as e:
         reason = getattr(e, "reason", e)
-        if isinstance(reason, (TimeoutError, socket.timeout)):
+        # urllib wraps failures while connecting or sending in URLError; a timeout
+        # waiting for the reply comes bare. Only that one may have run.
+        connecting = isinstance(e, urllib.error.URLError)
+        if isinstance(reason, (TimeoutError, socket.timeout)) and not connecting:
             raise WikiVectorsError(0, "timeout", f"No reply from {host} in {timeout} s. The call may have run; "
                                    "try again, or pass a bigger timeout.", retryable=True) from None
         if isinstance(reason, ConnectionRefusedError):
             raise WikiVectorsError(0, "cannot_connect", f"Could not connect to {host} (refused). Try again in a few seconds.",
                                    retryable=True, retry_after=RESTART_WAIT) from None
-        raise WikiVectorsError(0, "connection_error", f"Could not reach {host}: {reason}") from None
+        raise WikiVectorsError(0, "connection_error", f"Could not reach {host}: {_net_why(reason)}. Check this computer's "
+                               "internet connection, proxy or firewall, then try again. Status: "
+                               "https://wikivectors.com/health") from None
+
+
+def _net_why(reason):
+    """Plain words for a network failure (the raw text is often "[Errno 11001] getaddrinfo failed")."""
+    if isinstance(reason, socket.gaierror):
+        return "the name could not be looked up (DNS)"
+    if isinstance(reason, (TimeoutError, socket.timeout)):
+        return "the connection timed out"
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return "the TLS certificate check failed (a proxy may be in the way)"
+    if isinstance(reason, ssl.SSLError):
+        return "the TLS connection failed"
+    if isinstance(reason, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+        return "the connection was cut"
+    return str(reason).rstrip(".") or type(reason).__name__
 
 
 def _drop_none(d):
