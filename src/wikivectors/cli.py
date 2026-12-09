@@ -15,6 +15,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import sys
 import urllib.parse
 
@@ -64,7 +65,7 @@ def main(argv=None, stdout=None, stderr=None, env=None):
         print(f"wikivectors {args.cmd}{e} needs a key. {GET_KEY}", file=stderr)
         return 2
     except WikiVectorsError as e:
-        print(f"wikivectors: {e.message}", file=stderr)
+        print(f"wikivectors: {_cli_message(e, text)}", file=stderr)
         return 1
     except OSError as e:
         print(f"wikivectors: can't reach {base}: {e}", file=stderr)
@@ -82,6 +83,10 @@ def main(argv=None, stdout=None, stderr=None, env=None):
         if data.get("attribution"):
             print(f"Source: {data['attribution']}", file=stderr)
         return 0
+    if show is _show_pages and data and not any(p.get("found", True) for p in data):
+        # Nothing found: an error, so `wikivectors page X && ...` stops here.
+        print(f"{_show_pages(data)} {_try_search(text)}", file=stderr)
+        return 1
     if args.json:
         print(json.dumps(data, ensure_ascii=False, indent=2), file=stdout)
     else:
@@ -120,6 +125,20 @@ def _run(args, text, key, base):
             return wv.table_csv(text, table=args.table or 1), CSV
         return wv.tables(text, table=args.table), lambda t: _show_tables(t, args.rows)
     return wv.facts(text, as_of=args.as_of), _show_facts
+
+
+def _try_search(text):
+    return f'Find it with: wikivectors search "{text}"'
+
+
+def _cli_message(e, text):
+    """The API's message, with its API words (/v1/search, table=N) said the terminal's way."""
+    msg = e.message
+    if e.code == "page_not_found":
+        msg = msg.split(" Check the spelling")[0] + f" Check the spelling. {_try_search(text)}"
+    elif e.code == "table_not_found":
+        msg = re.sub(r"\btable=(\d+)", r"--table \1", msg).replace("leave table out", "leave --table out")
+    return msg
 
 
 def _keyless(base, tool, arguments):
