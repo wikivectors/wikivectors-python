@@ -10,11 +10,21 @@ import urllib.request
 DEFAULT_BASE_URL = "https://wikivectors.com"
 
 
-class WikiVectorsError(Exception):
-    """The API said no. status is the HTTP code; code, message and request_id come from the error body."""
+# Errors where the API did not run the call, so trying again is safe and free.
+RETRY_CODES = ("rate_limited", "search_unavailable")
+# Longest wait (seconds) a retry may take inside one call.
+MAX_RETRY_WAIT = 10
 
-    def __init__(self, status, code, message, request_id=None):
+
+class WikiVectorsError(Exception):
+    """The API said no. status is the HTTP code; code, message and request_id come from the error body.
+
+    retryable is True when the same call can work later, after retry_after seconds.
+    """
+
+    def __init__(self, status, code, message, request_id=None, retryable=False, retry_after=None):
         self.status, self.code, self.message, self.request_id = status, code, message, request_id
+        self.retryable, self.retry_after = retryable, retry_after
         text = f"{status} {code}: {message}"
         if request_id:
             text += f" (request {request_id})"
@@ -24,15 +34,20 @@ class WikiVectorsError(Exception):
 class WikiVectors:
     """One client per key. Every method returns the API's JSON as plain dicts and lists.
 
-    api_key defaults to the WIKIVECTORS_KEY environment variable.
+    api_key defaults to the WIKIVECTORS_KEY environment variable. When we are busy
+    (rate_limited, search_unavailable) a call waits the few seconds the API asks and
+    tries again, up to max_retries times (0 turns it off). Those calls never ran, so
+    a retry is never charged twice.
     """
 
-    def __init__(self, api_key=None, base_url=DEFAULT_BASE_URL, timeout=30):
+    def __init__(self, api_key=None, base_url=DEFAULT_BASE_URL, timeout=30, max_retries=2, sleep=time.sleep):
         self.api_key = api_key or os.environ.get("WIKIVECTORS_KEY", "")
         if not self.api_key:
             raise ValueError("Pass api_key or set WIKIVECTORS_KEY. Get a free key at https://wikivectors.com/account")
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self.max_retries = max_retries
+        self._sleep = sleep
 
     # --- endpoints -------------------------------------------------------
 
@@ -72,7 +87,7 @@ class WikiVectors:
                 c["type"] = type
             out.append(_drop_none(c))
         url = self.base_url + "/v1/answer"
-        return _call("POST", url, {"checks": out}, self._timeout_for_checks(len(out)), api_key=self.api_key)[1]
+        return self._send("POST", url, {"checks": out}, self._timeout_for_checks(len(out)))[1]
 
     def _timeout_for_checks(self, n):
         # The server runs a few checks at a time; 10 checks can take ~20-30 s.
@@ -132,7 +147,7 @@ class WikiVectors:
         """
         url = (self.base_url + "/v1/pages/" + urllib.parse.quote(title, safe="") + "/tables?"
                + urllib.parse.urlencode({"table": table, "format": "csv"}))
-        _, text, h = _call("GET", url, None, self.timeout, api_key=self.api_key, text=True)
+        _, text, h = self._send("GET", url, None, self.timeout, text=True)
 
         def num(name):
             v = h.get(name)
@@ -192,7 +207,18 @@ class WikiVectors:
         url = self.base_url + path
         if params:
             url += "?" + urllib.parse.urlencode(params)
-        return _call(method, url, body, self.timeout, api_key=self.api_key)[1]
+        return self._send(method, url, body, self.timeout)[1]
+
+    def _send(self, method, url, body, timeout, text=False):
+        """_call with this key, retrying busy moments (RETRY_CODES) up to max_retries times."""
+        for attempt in range(self.max_retries + 1):
+            try:
+                return _call(method, url, body, timeout, api_key=self.api_key, text=text)
+            except WikiVectorsError as e:
+                wait = e.retry_after or 1
+                if attempt >= self.max_retries or e.code not in RETRY_CODES or wait > MAX_RETRY_WAIT:
+                    raise
+                self._sleep(wait)
 
 
 def request_key(email, app, on_code=None, base_url=DEFAULT_BASE_URL, wait=900, timeout=30, sleep=time.sleep):
@@ -258,10 +284,14 @@ def _call(method, url, body, timeout, api_key=None, raw=False, headers=None, tex
         if raw and isinstance(parsed, dict):
             return e.code, parsed
         err = (parsed.get("error") if isinstance(parsed, dict) else None) or {}
+        retry_after = err.get("retry_after")
+        if not isinstance(retry_after, int) and (e.headers.get("Retry-After") or "").isdigit():
+            retry_after = int(e.headers["Retry-After"])
         raise WikiVectorsError(
             e.code, err.get("code", "http_error"),
             err.get("message") or text.decode("utf-8", "replace")[:200] or e.reason,
-            err.get("request_id"),
+            err.get("request_id"), bool(err.get("retryable")),
+            retry_after if isinstance(retry_after, int) else None,
         ) from None
 
 
