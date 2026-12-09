@@ -50,7 +50,8 @@ def main(argv=None, stdout=None, stderr=None, env=None):
             front += [argv.pop(0), argv.pop(0)]
         else:
             break
-    if argv and argv[0] not in COMMANDS and not argv[0].startswith("-"):
+    bare = bool(argv) and argv[0] not in COMMANDS and not argv[0].startswith("-")
+    if bare:
         argv.insert(0, "search")  # wikivectors "a question" means search
     if argv and argv[0] in COMMANDS:
         argv[1:1] = front
@@ -69,6 +70,7 @@ def main(argv=None, stdout=None, stderr=None, env=None):
     key = args.key or env.get("WIKIVECTORS_KEY", "")
     base = (env.get("WIKIVECTORS_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
     text = " ".join(args.words).strip()
+    hint = _command_hint(args.words) if bare else ""
     if not text:
         print(f"wikivectors {args.cmd}: say what to look for.", file=stderr)
         return 2
@@ -107,7 +109,33 @@ def main(argv=None, stdout=None, stderr=None, env=None):
     if not key:
         stdout.flush()
         print(NO_KEY_NOTE, file=stderr)
+    if hint:
+        stdout.flush()
+        print(hint, file=stderr)
     return 0
+
+
+# API calls the command line does not have: name the SDK call instead of
+# quietly searching for "similar Ada Lovelace".
+API_ONLY = ("similar", "identify", "titles", "changes", "checks", "watches")
+
+
+def _command_hint(words):
+    """A note for `wikivectors serch x` or `wikivectors similar X`, which run as a search."""
+    import difflib
+
+    word, rest = words[0], " ".join(words[1:]).strip()
+    if not rest or " " in word:
+        return ""
+    low = word.lower()
+    searched = f'(Searched for "{word} {rest}".'
+    if low in API_ONLY:
+        return (f"{searched} The command line has no {low} command: in Python use wv.{low}(...), "
+                f"see https://wikivectors.com/docs#{low})")
+    close = difflib.get_close_matches(low, COMMANDS, n=1, cutoff=0.8)
+    if close:
+        return f'{searched} Did you mean: wikivectors {close[0]} "{rest}")'
+    return ""
 
 
 def _run(args, text, key, base):
