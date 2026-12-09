@@ -50,7 +50,13 @@ class Fake(BaseHTTPRequestHandler):
 
     def do_GET(self):
         Fake.calls.append({"path": self.path, "auth": self.headers.get("Authorization")})
-        if self.path.endswith("/facts"):
+        if self.path.startswith("/v1/pages/Nope/"):
+            self._reply(404, {"error": {"code": "page_not_found", "message": "No English Wikipedia page has that title. "
+                                        "Check the spelling, or find it with /v1/search or /v1/titles."}})
+        elif "table=99" in self.path:
+            self._reply(404, {"error": {"code": "table_not_found", "message": "Tokyo has 4 tables. "
+                                        "Ask for table=1 to table=4, or leave table out to get them all."}})
+        elif self.path.endswith("/facts"):
             self._reply(200, {"title": "Tokyo", "found": True, "status": "ok", "permalink": "https://en.wikipedia.org/w/index.php?oldid=33",
                               "infobox": {"type": "settlement", "facts": [
                                   {"label": "Country", "value": "Japan"},
@@ -106,6 +112,8 @@ class Fake(BaseHTTPRequestHandler):
             self._reply(200, {"answer": "Koechlin and Nouguier", "detail": "They designed it [1].", "answered": True,
                               "sources": [dict(PASSAGE, ref=1)]})
         elif self.path == "/v1/pages":
+            if body.get("titles") == ["Nope"]:
+                return self._reply(200, {"pages": [{"query": "Nope", "found": False}]})
             self._reply(200, {"pages": [PAGE]})
         else:
             self._reply(404, {"error": {"code": "not_found", "message": "no"}})
@@ -233,6 +241,30 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(out, "")
         self.assertIn("That API key is not valid.", err)
+
+    def test_missing_page_exits_1_and_suggests_search(self):
+        for key in ("wv_live_x", ""):
+            if not key:
+                Fake.keyless_reply = {"content": [{"type": "text", "text": "Nope: no such page."}], "isError": False,
+                                      "structuredContent": {"pages": [{"query": "Nope", "found": False}]}}
+            code, out, err = self.run_cli("page", "Nope", key=key)
+            self.assertEqual(code, 1, key)
+            self.assertEqual(out, "")
+            self.assertIn("Nope: no such page.", err)
+            self.assertIn('wikivectors search "Nope"', err)
+
+    def test_missing_page_in_facts_and_tables_names_the_cli_command(self):
+        for cmd in ("facts", "tables"):
+            code, out, err = self.run_cli(cmd, "Nope", key="wv_live_x")
+            self.assertEqual(code, 1, cmd)
+            self.assertNotIn("/v1/", err)
+            self.assertIn('wikivectors search "Nope"', err)
+
+    def test_table_past_the_last_names_the_flag(self):
+        code, _, err = self.run_cli("tables", "Tokyo", "--table", "99", key="wv_live_x")
+        self.assertEqual(code, 1)
+        self.assertIn("Tokyo has 4 tables. Ask for --table 1 to --table 4", err)
+        self.assertNotIn("table=", err)
 
     def test_key_flag_beats_env(self):
         self.run_cli("search", "x", "--key", "wv_live_flag", key="wv_live_env")
