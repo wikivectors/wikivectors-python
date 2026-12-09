@@ -307,7 +307,7 @@ class CliTest(unittest.TestCase):
         self.assertIn("needs a key", err)
 
     def test_keyless_limit_message_is_shown(self):
-        Fake.keyless_reply = {"content": [{"type": "text", "text": "That's all the free tries for now (20 an hour without a key)."}],
+        Fake.keyless_reply = {"content": [{"type": "text", "text": "That's all the free tries for now (500 an hour without a key)."}],
                               "isError": True}
         code, out, err = self.run_cli("search", "x")
         self.assertEqual(code, 1)
