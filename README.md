@@ -16,7 +16,7 @@ uvx wikivectors "who designed the Eiffel Tower"     # or: pipx run wikivectors .
 wikivectors page "Ada Lovelace"
 ```
 
-With no key, `search` and `page` work: 20 free tries an hour. Set `WIKIVECTORS_KEY` for the rest:
+With no key, `search` and `page` work: 500 free tries an hour. Set `WIKIVECTORS_KEY` for the rest:
 
 ```bash
 wikivectors answer "who won the 2026 FIFA World Cup"  # short answer + its sources
