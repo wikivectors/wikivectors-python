@@ -6,9 +6,8 @@
     wikivectors facts Tokyo
     wikivectors tables "List of tallest buildings"
 
-With no key, search and page still work: free tries, 20 an hour (the home page
-try box's allowance). Set WIKIVECTORS_KEY (free key, 1,000 searches a month) for
-everything else.
+With no key, search and page still work: free tries, 500 an hour. Set
+WIKIVECTORS_KEY (free key, 1,000 searches a month) for everything else.
 """
 
 import argparse
@@ -24,7 +23,7 @@ from .client import DEFAULT_BASE_URL, WikiVectors, WikiVectorsError, _call
 
 COMMANDS = ("search", "answer", "page", "facts", "tables")
 GET_KEY = "Get a free key (1,000 searches a month) at https://wikivectors.com/account, then set WIKIVECTORS_KEY."
-NO_KEY_NOTE = "(No key: free tries, 20 an hour. " + GET_KEY + ")"
+NO_KEY_NOTE = "(No key: free tries, 500 an hour. " + GET_KEY + ")"
 
 
 class NeedsKey(Exception):
@@ -275,7 +274,7 @@ def _parser():
         description="Fresh English Wikipedia from your terminal: cited paragraphs, answers, pages, infobox facts and tables.",
         epilog='Examples:\n  wikivectors search "who designed the Eiffel Tower"\n  wikivectors answer "who won the 2026 FIFA World Cup"\n'
                '  wikivectors page "Ada Lovelace"\n  wikivectors facts Tokyo\n  wikivectors tables "List of tallest buildings"\n\n'
-               "No key: search and page work, 20 free tries an hour.\n" + GET_KEY,
+               "No key: search and page work, 500 free tries an hour.\n" + GET_KEY,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("--version", action="version", version=f"wikivectors {__version__}")
