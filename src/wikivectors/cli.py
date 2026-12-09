@@ -69,7 +69,11 @@ def main(argv=None, stdout=None, stderr=None, env=None):
             args = parser.parse_args(argv)
     except SystemExit as e:
         code = int(e.code or 0)
-        note = _usage_note(first, argv, bare) if code == 2 else ""
+        note = ""
+        if code == 2:
+            note = _usage_note(first, argv, bare)
+            if not note and argv[0] in COMMANDS:
+                note = _command_error(parser, argv, errbuf.getvalue())
         print(note, file=stderr) if note else stderr.write(errbuf.getvalue())
         return code
     stderr.write(errbuf.getvalue())
@@ -79,7 +83,7 @@ def main(argv=None, stdout=None, stderr=None, env=None):
     text = " ".join(args.words).strip()
     hint = _command_hint(args.words) if bare else ""
     if not text:
-        print(f"wikivectors {args.cmd}: say what to look for.", file=stderr)
+        print(_say_what(args.cmd), file=stderr)
         return 2
     try:
         data, show = _run(args, text, key, base)
@@ -172,6 +176,75 @@ def _usage_note(first, argv, bare):
         return (f"wikivectors: unknown option {first}. Options go after the command, e.g. {example}. "
                 f"{COMMAND_LIST} See wikivectors --help.")
     return ""
+
+
+EXAMPLE = {
+    "search": '"who designed the Eiffel Tower"', "answer": '"who designed the Eiffel Tower"',
+    "page": '"Ada Lovelace"', "facts": "Tokyo", "tables": '"List of tallest buildings"',
+}
+
+
+def _say_what(cmd):
+    what = "what to look for" if WHAT[cmd] == "QUESTION" else "which page"
+    return f"wikivectors {cmd}: say {what}, e.g. wikivectors {cmd} {EXAMPLE[cmd]}"
+
+
+def _options(sub):
+    """{option string: takes a value} for one command, without -h/--help."""
+    out = {}
+    for a in sub._actions:
+        for o in a.option_strings:
+            if o not in ("-h", "--help"):
+                out[o] = a.nargs != 0
+    return out
+
+
+def _command_error(parser, argv, err):
+    """A plain error for a mistake inside a command ("" = keep argparse's)."""
+    import difflib
+
+    cmd = argv[0]
+    help_ = f"See wikivectors {cmd} --help."
+    if "arguments are required" in err:
+        return _say_what(cmd)
+    m = re.search(r"unrecognized arguments: (.*)", err)
+    if not m:
+        m = re.search(r"error: (.*)", err)
+        return f"wikivectors {cmd}: {m.group(1).strip()}. {help_}" if m else ""
+    bad = next((t for t in m.group(1).split() if t.startswith("-")), "")
+    if not bad:
+        return ""
+    name = bad.split("=", 1)[0]
+    mine = _options(parser.commands[cmd])
+    # The words of the question or title, for an example line.
+    words, skip = [], False
+    for t in argv[1:]:
+        if skip:
+            skip = False
+        elif t.startswith("-"):
+            skip = "=" not in t and mine.get(t, False)
+        else:
+            words.append(t)
+    text = " ".join(words)
+    head = f"wikivectors {cmd}: no option {name}."
+    fixed = name.replace("_", "-")
+    if fixed != name and fixed in mine:
+        return f"{head} Did you mean {fixed}? {help_}"
+    for other, sub in parser.commands.items():
+        theirs = _options(sub)
+        if other != cmd and fixed in theirs and fixed not in mine:
+            i = argv.index(bad)
+            val = ""
+            if theirs[fixed] and "=" not in bad and i + 1 < len(argv):
+                val = " " + argv[i + 1]  # `page Tokyo -n 3`: 3 is -n's, not the title's
+                text = " ".join(t for j, t in enumerate(argv[1:], 1) if t in words and j != i + 1)
+            return f'{head} {fixed} is for {other}: wikivectors {other} "{text}" {fixed}{val}'
+    close = difflib.get_close_matches(fixed, [o for o in mine if o.startswith("--")], n=1, cutoff=0.6)
+    if close:
+        return f"{head} Did you mean {close[0]}? {help_}"
+    listed = ", ".join(sorted((o + (" " + o.lstrip("-").upper().replace("-", "_") if v else "")
+                               for o, v in mine.items() if o.startswith("--")), key=lambda s: s.lstrip("-")))
+    return f"{head} {cmd} options: {listed}. {help_}"
 
 
 def _run(args, text, key, base):
@@ -377,6 +450,7 @@ def _parser():
     tb.add_argument("--rows", type=int, default=20, help="rows to print per table (default 20; -1 for all, or use --json)")
     tb.add_argument("--table", type=int, help="only table N (1 is the first)")
     tb.add_argument("--csv", action="store_true", help="print one table as CSV (table 1 unless --table); the credit line goes to stderr")
+    p.commands = sub.choices
     return p
 
 
