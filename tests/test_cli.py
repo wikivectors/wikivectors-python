@@ -182,6 +182,45 @@ class CliTest(unittest.TestCase):
             self.assertIn(f"wv.{method}(", err)
             self.assertIn(f"https://wikivectors.com/docs#{word}", err)
 
+    def test_one_word_command_names_still_search_but_say_so(self):
+        # `wikivectors similar` or `wikivectors pages` alone searched with no word on why.
+        code, out, err = self.run_cli("similar", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.calls[-1]["body"], {"query": "similar"})
+        self.assertIn('Searched for "similar".', err)
+        self.assertIn("has no similar command", err)
+        code, out, err = self.run_cli("pages", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        self.assertIn('Searched for "pages".', err)
+        self.assertIn("Did you mean: wikivectors page TITLE", err)
+
+    def test_api_only_name_with_flags_says_use_the_sdk(self):
+        # `wikivectors changes --since 2026-12-01` said "unrecognized arguments: --since 2026-12-01".
+        code, out, err = self.run_cli("changes", "--since", "2026-12-01", key="wv_live_x")
+        self.assertEqual(code, 2)
+        self.assertEqual(Fake.calls, [])
+        self.assertNotIn("unrecognized arguments", err)
+        self.assertIn('no "changes" command', err)
+        self.assertIn("wv.changes(", err)
+        self.assertIn("https://wikivectors.com/docs#changes", err)
+        code, out, err = self.run_cli("serch", "--limit", "3", "Tokyo", key="wv_live_x")
+        self.assertEqual(code, 2)
+        self.assertIn('no "serch" command', err)
+        self.assertIn("Did you mean: wikivectors search", err)
+
+    def test_unknown_option_before_the_question_is_named(self):
+        # `wikivectors --bogus hi` said "invalid choice: 'hi'".
+        code, out, err = self.run_cli("--bogus", "hi", key="wv_live_x")
+        self.assertEqual(code, 2)
+        self.assertNotIn("invalid choice", err)
+        self.assertIn("unknown option --bogus", err)
+        self.assertIn("after the command", err)
+        # A search option before the question: say where it goes.
+        code, out, err = self.run_cli("-n", "3", "Tokyo", key="wv_live_x")
+        self.assertEqual(code, 2)
+        self.assertIn("unknown option -n", err)
+        self.assertIn('wikivectors search -n 3 "Tokyo"', err)
+
     def test_hint_leaves_out_flags_and_their_values(self):
         code, out, err = self.run_cli("serch", "Tokyo", "-n", "1", key="wv_live_x")
         self.assertEqual(code, 0, err)
