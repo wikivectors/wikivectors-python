@@ -269,6 +269,62 @@ for _name, _fn in list(vars(WikiVectors).items()):
     if callable(_fn) and (not _name.startswith("_") or _name == "__init__"):
         setattr(WikiVectors, _name, _check_options(_fn, "WikiVectors" if _name == "__init__" else _name))
 
+# Method names people guess: our CLI and MCP tool names, other Wikipedia and search APIs.
+# Keys are lowercase with no underscores. Same list as METHOD_GUESSES in the JS SDK.
+METHOD_GUESSES = {
+    "pages": ("page", "getpage", "getpages", "article", "getarticle", "articles", "lookup", "fetch",
+              "read", "get", "summary", "content", "pagetext", "wiki"),
+    "search": ("searchwikipedia", "query", "find", "retrieve", "searchpassages", "vectorsearch"),
+    "answer": ("ask", "answerquestion", "qa", "question", "chat", "complete"),
+    "facts": ("fact", "getfacts", "infobox", "getinfobox", "pagefacts", "getpagefacts"),
+    "tables": ("table", "gettables", "getpagetables", "pagetables", "gettable"),
+    "table_csv": ("csv", "tablecsv", "tabletocsv", "getcsv"),
+    "similar": ("findsimilar", "related", "morelikethis", "getsimilar"),
+    "changes": ("changessince", "recentchanges", "getchanges", "feed", "edits"),
+    "identify": ("resolve", "entity", "getentity", "disambiguate", "identifyentity", "link"),
+    "titles": ("autocomplete", "suggest", "listtitles", "prefix", "gettitles", "completetitle"),
+    "checks": ("check", "factcheck", "verify", "verifyclaims", "runchecks"),
+    "watch": ("subscribe", "webhook", "addwatch"),
+    "watches": ("listwatches", "getwatches", "subscriptions"),
+    "unwatch": ("unsubscribe", "removewatch", "deletewatch"),
+}
+_EXAMPLES = {"pages": 'wv.pages("Tokyo")', "search": 'wv.search("Tokyo", limit=3)', "answer": 'wv.answer("How tall is Mount Fuji?")',
+             "facts": 'wv.facts("Tokyo")', "tables": 'wv.tables("Tokyo")', "table_csv": 'wv.table_csv("Tokyo", table=1)',
+             "similar": 'wv.similar("Tokyo")', "identify": 'wv.identify("Paris")', "titles": 'wv.titles(prefix="Tok")'}
+
+
+def _method_hint(name):
+    """The right method for a guessed one, or None."""
+    plain = name.lower().replace("_", "")
+    methods = [n for n, f in vars(WikiVectors).items() if callable(f) and not n.startswith("_")]
+    for m in methods:
+        if m.replace("_", "") == plain:
+            return m
+    for right, guesses in METHOD_GUESSES.items():
+        if plain in guesses:
+            return right
+    return None
+
+
+def _no_such_method(self, name):
+    """Called only for a name the client does not have: say which method to use."""
+    if name.startswith("_"):
+        raise AttributeError(name)
+    right = _method_hint(name)
+    if right:
+        tip = f"Did you mean {right}()?"
+        if right in _EXAMPLES:
+            tip += f" {_EXAMPLES[right]}"
+    else:
+        methods = sorted(n for n, f in vars(WikiVectors).items() if callable(f) and not n.startswith("_"))
+        tip = f"Its methods: {', '.join(methods)}."
+    err = AttributeError(f'WikiVectors has no method "{name}". {tip} Docs: https://pypi.org/project/wikivectors/')
+    err.name = None  # Python 3.10+ would add its own "Did you mean" after ours
+    raise err
+
+
+WikiVectors.__getattr__ = _no_such_method
+
 
 def request_key(email, app, on_code=None, base_url=DEFAULT_BASE_URL, wait=900, timeout=30, sleep=time.sleep):
     """Get a key for a person without them copying one: we email them a code and an Approve button.
