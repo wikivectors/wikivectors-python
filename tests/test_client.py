@@ -1,7 +1,9 @@
 """Tests for the WikiVectors Python client, against a fake API on localhost."""
 
 import json
+import socket
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -22,6 +24,9 @@ PASSAGE = {
 
 
 CSV_BODY = 'Ward,Note\r\nAdachi,"big, north"\r\n'
+
+
+GATEWAY = {}  # query -> [status, how many gateway replies are left]
 
 
 BUSY = {}  # query -> how many 429s/503s are left before it answers
@@ -99,6 +104,16 @@ class Fake(BaseHTTPRequestHandler):
                                   "slow": ("rate_limited", 429, 600), "broken": ("server_error", 500, 5)}[body["query"]]
             self._reply(status, {"error": {"code": code, "message": "Try again.", "request_id": "r5",
                                            "retryable": True, "retry_after": wait}})
+        elif path == "/v1/search" and body.get("query") in GATEWAY and GATEWAY[body["query"]][1] > 0:
+            # The front server (Caddy) answers when our app is restarting: plain text, no JSON.
+            status = GATEWAY[body["query"]][0]
+            GATEWAY[body["query"]][1] -= 1
+            self.send_response(status)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif path == "/v1/search" and body.get("query") == "hang":
+            time.sleep(1)
+            self._reply(200, {"results": [PASSAGE]})
         elif path == "/v1/search":
             self._reply(200, {"results": [PASSAGE]})
         elif path == "/v1/answer" and "checks" in body:
@@ -325,6 +340,70 @@ class ClientTest(unittest.TestCase):
             self.assertTrue(e.exception.retryable)
             self.assertEqual((len(Fake.calls), waits), (1, []))
             BUSY[q] = 0
+
+    def test_restart_gap_retries_by_itself(self):
+        # During a deploy the front server says 502/503 with no JSON: the call never reached us.
+        waits = []
+        wv = WikiVectors(api_key="wv_live_test", base_url=self.base, sleep=waits.append)
+        for status in (502, 503):
+            GATEWAY["gateway"] = [status, 2]
+            Fake.calls.clear()
+            waits.clear()
+            self.assertEqual(wv.search("gateway")[0]["title"], "2026 FIFA World Cup")
+            self.assertEqual((len(Fake.calls), waits), (3, [2, 2]))
+
+    def test_restart_gap_error_names_it(self):
+        GATEWAY["gateway"] = [502, 1]
+        wv = WikiVectors(api_key="wv_live_test", base_url=self.base, max_retries=0)
+        with self.assertRaises(WikiVectorsError) as e:
+            wv.search("gateway")
+        x = e.exception
+        self.assertEqual((x.status, x.code, x.retryable, x.retry_after), (502, "unavailable", True, 2))
+        self.assertIn("try again", x.message.lower())
+
+    def test_gateway_timeout_is_not_retried(self):
+        # 504: the call may have run (and been charged), so it raises at once.
+        GATEWAY["gateway"] = [504, 1]
+        waits = []
+        wv = WikiVectors(api_key="wv_live_test", base_url=self.base, sleep=waits.append)
+        Fake.calls.clear()
+        with self.assertRaises(WikiVectorsError) as e:
+            wv.search("gateway")
+        self.assertEqual((e.exception.code, e.exception.retryable, len(Fake.calls), waits), ("timeout", True, 1, []))
+        GATEWAY["gateway"] = [504, 0]
+
+    def test_refused_connection_is_a_wikivectors_error_and_retries(self):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()  # nothing listens here now
+        waits = []
+        wv = WikiVectors(api_key="wv_live_test", base_url=f"http://127.0.0.1:{port}", sleep=waits.append)
+        with self.assertRaises(WikiVectorsError) as e:
+            wv.search("x")
+        x = e.exception
+        self.assertEqual((x.status, x.code, x.retryable), (0, "cannot_connect", True))
+        self.assertIn(f"127.0.0.1:{port}", x.message)
+        self.assertEqual(waits, [2, 2])
+
+    def test_unknown_host_is_a_wikivectors_error(self):
+        waits = []
+        wv = WikiVectors(api_key="wv_live_test", base_url="http://no-such-host.invalid", sleep=waits.append)
+        with self.assertRaises(WikiVectorsError) as e:
+            wv.search("x")
+        self.assertEqual((e.exception.status, e.exception.code), (0, "connection_error"))
+        self.assertEqual(waits, [])
+
+    def test_timeout_is_a_wikivectors_error_and_not_retried(self):
+        waits = []
+        wv = WikiVectors(api_key="wv_live_test", base_url=self.base, timeout=0.3, sleep=waits.append)
+        Fake.calls.clear()
+        with self.assertRaises(WikiVectorsError) as e:
+            wv.search("hang")
+        x = e.exception
+        self.assertEqual((x.status, x.code, x.retryable), (0, "timeout", True))
+        self.assertIn("0.3", x.message)
+        self.assertEqual((len(Fake.calls), waits), (1, []))
 
     def test_non_json_error_still_raises(self):
         with self.assertRaises(WikiVectorsError) as e:
