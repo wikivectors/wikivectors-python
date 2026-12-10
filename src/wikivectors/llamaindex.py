@@ -7,7 +7,7 @@
 from llama_index.core.retrievers import BaseRetriever
 from llama_index.core.schema import NodeWithScore, TextNode
 
-from .client import DEFAULT_BASE_URL, WikiVectors
+from .client import DEFAULT_BASE_URL, WikiVectors, _check_retriever_kwargs
 
 META = ("title", "url", "permalink", "revision_id", "attribution")
 
@@ -16,6 +16,7 @@ class WikiVectorsRetriever(BaseRetriever):
     """Fresh English Wikipedia paragraphs, each with its link and revision. Each call is one search."""
 
     def __init__(self, api_key=None, k=5, base_url=DEFAULT_BASE_URL, **kwargs):
+        _check_retriever_kwargs(kwargs)
         self._wv = WikiVectors(api_key=api_key, base_url=base_url)
         self.k = k
         super().__init__(**kwargs)
