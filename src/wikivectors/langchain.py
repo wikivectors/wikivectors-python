@@ -10,7 +10,7 @@ from langchain_core.documents import Document
 from langchain_core.retrievers import BaseRetriever
 from pydantic import PrivateAttr
 
-from .client import DEFAULT_BASE_URL, WikiVectors
+from .client import DEFAULT_BASE_URL, WikiVectors, _check_retriever_kwargs
 
 META = ("title", "url", "permalink", "revision_id", "attribution", "score", "passage_id")
 
@@ -22,6 +22,10 @@ class WikiVectorsRetriever(BaseRetriever):
     k: int = 5
     base_url: str = DEFAULT_BASE_URL
     _client: Any = PrivateAttr(default=None)
+
+    def __init__(self, **data: Any) -> None:
+        _check_retriever_kwargs(data)
+        super().__init__(**data)
 
     def model_post_init(self, __context: Any) -> None:
         self._client = WikiVectors(api_key=self.api_key, base_url=self.base_url)
