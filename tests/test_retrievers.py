@@ -52,6 +52,33 @@ class RetrieverTest(unittest.TestCase):
         self.assertEqual(nodes[0].node.metadata["url"], PASSAGE["url"])
         self.assertEqual(Fake.calls[-1]["body"], {"query": "who won", "limit": 2})
 
+    # Other retrievers' names for the result count were dropped without a word
+    # by LangChain (top_k=10 gave 5; top_k_results is LangChain's own
+    # WikipediaRetriever's name) and gave a bare TypeError in LlamaIndex
+    # (similarity_top_k). Found 2026-12-10. Each now names k.
+    GUESSES = ("top_k", "top_k_results", "similarity_top_k", "limit", "num_results", "max_results", "n")
+
+    def _says_k(self, cls, name, value=10):
+        with self.assertRaises(TypeError) as ctx:
+            cls(api_key="wv_live_test", base_url=self.base, **{name: value})
+        self.assertIn(f'WikiVectorsRetriever has no option "{name}". Use k=10', str(ctx.exception))
+
+    @unittest.skipUnless(HAVE_LC, "langchain-core not installed")
+    def test_langchain_count_names_say_k(self):
+        from wikivectors.langchain import WikiVectorsRetriever
+        for name in self.GUESSES:
+            self._says_k(WikiVectorsRetriever, name)
+        self._says_k(WikiVectorsRetriever, "search_kwargs", {"k": 10})
+        # LangChain's own fields still work.
+        WikiVectorsRetriever(api_key="wv_live_test", base_url=self.base, tags=["x"], metadata={"a": 1})
+
+    @unittest.skipUnless(HAVE_LI, "llama-index-core not installed")
+    def test_llamaindex_count_names_say_k(self):
+        from wikivectors.llamaindex import WikiVectorsRetriever
+        for name in self.GUESSES:
+            self._says_k(WikiVectorsRetriever, name)
+        WikiVectorsRetriever(api_key="wv_live_test", base_url=self.base, verbose=True)
+
 
 if __name__ == "__main__":
     unittest.main()
