@@ -48,7 +48,7 @@ for p in wv.search("who won the 2026 FIFA World Cup", limit=3):
 ## Everything else
 
 ```python
-wv.search("who coaches Arsenal", max_age_days=30)   # only pages edited in the last 30 days
+wv.search("who is the manager of Arsenal", max_age_days=30)  # only pages edited in the last 30 days
 wv.answer("who won the 2026 FIFA World Cup")       # short answer + sources, or answered=False
 wv.checks({"alive": "Is Ada Lovelace alive?"}, type="yes_no")  # many typed questions in one call, each cited
 wv.checks([{"name": "born", "question": "Year Ada Lovelace was born?", "type": "number"}])  # value 1815
