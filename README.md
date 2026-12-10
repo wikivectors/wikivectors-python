@@ -16,6 +16,8 @@ uvx wikivectors "who designed the Eiffel Tower"     # or: pipx run wikivectors .
 wikivectors page "Ada Lovelace"
 ```
 
+After `pip install wikivectors`, if your shell says `wikivectors` is not found (pip's Scripts folder is not on PATH, common on Windows), use `python -m wikivectors ...` instead (0.14.11+).
+
 With no key, `search` and `page` work: 500 free tries an hour. Set `WIKIVECTORS_KEY` for the rest:
 
 ```bash
