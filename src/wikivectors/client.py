@@ -238,6 +238,22 @@ GUESSES = {"limit": LIMIT_GUESSES, "api_key": KEY_GUESSES, "query": ("q", "quest
            "base_url": ("url", "base", "endpoint", "host", "baseurl")}
 
 
+# What other retrievers call the result count: LangChain's WikipediaRetriever
+# (top_k_results), LlamaIndex (similarity_top_k), vector stores (search_kwargs).
+RETRIEVER_K_GUESSES = tuple(g for g in LIMIT_GUESSES if g != "k") + (
+    "limit", "top_k_results", "similarity_top_k", "search_kwargs")
+
+
+def _check_retriever_kwargs(kwargs):
+    """Raise TypeError naming k for another retriever's result-count name (LangChain would drop it)."""
+    for name, value in kwargs.items():
+        if name.lower() in RETRIEVER_K_GUESSES:
+            n = value.get("k") if isinstance(value, dict) else value
+            n = n if isinstance(n, int) and not isinstance(n, bool) else 5
+            raise TypeError(f'WikiVectorsRetriever has no option "{name}". Use k={n} for how many paragraphs '
+                            f"to return (default 5, up to 20). Docs: https://pypi.org/project/wikivectors/")
+
+
 def _option_hint(name, allowed):
     """The right keyword for a wrong one, or None."""
     plain = name.lower().replace("_", "")
