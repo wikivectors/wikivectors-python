@@ -1,8 +1,25 @@
 # wikivectors
 
-Fresh English Wikipedia for AI apps. Ask in plain English and get the right paragraphs, each with its link and revision, updated within the hour. Also short cited answers, whole pages, infobox facts, tables and a change feed.
+**Today's Wikipedia for your AI app, in one call.** AI models stop learning the day they're made, and they guess at facts few people know. WikiVectors hands your app the right paragraphs from current English Wikipedia, found by meaning, each with its link, exact revision and license line, so the model answers from sources it can cite.
 
-Free key (1,000 searches a month): https://wikivectors.com/account · Docs: https://wikivectors.com/docs
+## What it fixes
+
+We tested each one. Full method and data in the linked guides.
+
+| Problem | Without WikiVectors | With WikiVectors |
+|---|---|---|
+| **Out-of-date knowledge.** The model doesn't know what happened after its cutoff. | AI alone: **0 of 15** questions about 2026 right | **15 of 15**. Wikipedia edits reach us within the hour. ([test](https://wikivectors.com/guides/llm-knowledge-cutoff)) |
+| **Wrong on hard facts.** Little-known facts get made up or missed. | With Wikipedia's own search: **3 to 6 of 15** right | **15 of 15** ([test](https://wikivectors.com/guides/ground-llm-in-wikipedia)) |
+| **Web search costs too much.** Most questions don't need the whole web. | Web search (Exa) + model: **$7.18** per 1,000 questions | **$2.09**, 71% less, 43 of 45 right vs 45 ([test](https://wikivectors.com/guides/web-search-vs-wikipedia-for-llms)) |
+
+- **Finds by meaning.** Ask in plain words; exact names still come first.
+- **Ready to cite.** Every result has the link, the page version and the license line.
+- **Never stale.** Edits on Wikipedia show up within the hour.
+- **One package, many ways in.** Python client, a terminal command, and LangChain and LlamaIndex retrievers.
+
+**Free:** 1,000 searches a month, no card ([get a key](https://wikivectors.com/account)). Then $2 per 1,000, no subscription. [Try it in the browser](https://wikivectors.com/#try) with no key · [Docs](https://wikivectors.com/docs)
+
+## Install
 
 ```bash
 pip install wikivectors
