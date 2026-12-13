@@ -1,8 +1,8 @@
-"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, and AWS Strands Agents integrations.
+"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, and Agno integrations.
 
 Runs against a local fake HTTP server. Framework tests skip cleanly when
 langchain-core, llama-index-core, crewai, openai-agents, smolagents,
-pydantic-ai-slim, google-adk, or strands-agents is not installed, while shared helper tests always run.
+pydantic-ai-slim, google-adk, strands-agents, or agno is not installed, while shared helper tests always run.
 """
 
 import asyncio
@@ -61,6 +61,12 @@ try:
     HAVE_STRANDS = True
 except ImportError:
     HAVE_STRANDS = False
+
+try:
+    import agno  # noqa: F401
+    HAVE_AGNO = True
+except ImportError:
+    HAVE_AGNO = False
 
 
 PASSAGE = {
@@ -1280,6 +1286,255 @@ class StrandsToolsTest(unittest.TestCase):
 
         with self.assertRaises(TypeError) as ctx:
             wikivectors_tool_provider(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+        single = search_wikipedia_tool(api_key="wv_live_test", base_url=self.base, limit=2)
+        out = self._invoke(single, {"query": "Ada Lovelace"})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Ada Lovelace", "limit": 2})
+        self.assertEqual(out["results"][0]["title"], "2026 FIFA World Cup")
+
+
+class AgnoToolsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = HTTPServer(("127.0.0.1", 0), ToolFake)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def setUp(self):
+        ToolFake.calls.clear()
+
+    def _invoke(self, fn_obj, args):
+        from agno.tools.function import FunctionCall
+
+        fc = FunctionCall(function=fn_obj, arguments=args)
+        res = fc.execute()
+        self.assertEqual(res.status, "success", res.error)
+        self.assertIsInstance(res.result, str)
+        return json.loads(res.result)
+
+    def _ainvoke(self, fn_obj, args):
+        from agno.tools.function import FunctionCall
+
+        async def _go():
+            fc = FunctionCall(function=fn_obj, arguments=args)
+            res = await fc.aexecute()
+            self.assertEqual(res.status, "success", res.error)
+            self.assertIsInstance(res.result, str)
+            return json.loads(res.result)
+
+        return asyncio.run(_go())
+
+    def _run_with_mock_model(self, tools, tool_name, tool_args, use_async=False):
+        from agno.agent import Agent
+        from agno.models.base import Model
+        from agno.models.response import ModelResponse
+
+        class _MockModel(Model):
+            def __init__(self):
+                super().__init__(id="mock-agno")
+                self.calls = 0
+
+            def _next_response(self, messages):
+                self.calls += 1
+                if self.calls == 1:
+                    return ModelResponse(
+                        role="assistant",
+                        tool_calls=[
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {
+                                    "name": tool_name,
+                                    "arguments": json.dumps(tool_args),
+                                },
+                            }
+                        ],
+                    )
+                last = messages[-1].content
+                return ModelResponse(role="assistant", content=f"RESULT: {last}")
+
+            def invoke(self, messages, *args, **kwargs):
+                return self._next_response(messages)
+
+            async def ainvoke(self, messages, *args, **kwargs):
+                return self._next_response(messages)
+
+            def invoke_stream(self, *args, **kwargs):
+                raise NotImplementedError
+
+            async def ainvoke_stream(self, *args, **kwargs):
+                raise NotImplementedError
+
+            def _parse_provider_response(self, response, **kwargs):
+                return response
+
+            def _parse_provider_response_delta(self, response):
+                return response
+
+        agent = Agent(model=_MockModel(), tools=tools)
+        if use_async:
+            out = asyncio.run(agent.arun("Who won?"))
+        else:
+            out = agent.run("Who won?")
+        return str(out.content)
+
+    @unittest.skipUnless(HAVE_AGNO, "agno not installed")
+    def test_wikivectors_tools_returns_five_functions_and_runs_each(self):
+        from agno.tools import Function
+        from wikivectors.agno import wikivectors_tools
+
+        tools = wikivectors_tools(api_key="wv_live_test", base_url=self.base, limit=3)
+        self.assertEqual(
+            [t.name for t in tools],
+            [
+                "search_wikipedia",
+                "get_wikipedia_pages",
+                "answer_wikipedia_question",
+                "check_wikipedia_claims",
+                "get_wikipedia_page_facts",
+            ],
+        )
+        for t in tools:
+            self.assertIsInstance(t, Function)
+            d = t.to_dict()
+            self.assertEqual(d["name"], t.name)
+            self.assertTrue(d.get("description"))
+            props = d["parameters"]["properties"]
+            self.assertTrue(props)
+            for pname, prop in props.items():
+                self.assertTrue(prop.get("description"), f"{t.name}.{pname} missing parameter description")
+
+        # An actual Agno Agent accepts all 5 Function tools and runs them end-to-end.
+        res_text = self._run_with_mock_model(tools, "search_wikipedia", {"query": "who won"})
+        self.assertIn("2026 FIFA World Cup", res_text)
+
+        by_name = {t.name: t for t in tools}
+
+        s = self._invoke(by_name["search_wikipedia"], {"query": "who won"})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 3})
+        self.assertEqual(s["results"][0]["title"], "2026 FIFA World Cup")
+        self.assertEqual(s["results"][0]["permalink"], PASSAGE["permalink"])
+        self.assertIn("CC BY-SA 4.0", s["license"])
+
+        self._invoke(by_name["search_wikipedia"], {"query": "who won", "limit": 2})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 2})
+
+        p = self._invoke(by_name["get_wikipedia_pages"], {"titles": ["Ada Lovelace"]})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"titles": ["Ada Lovelace"]})
+        self.assertTrue(p["pages"][0]["found"])
+
+        a = self._invoke(by_name["answer_wikipedia_question"], {"question": "Who won?"})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Who won?"})
+        self.assertEqual(a["answer"], "Spain")
+        self.assertEqual(a["sources"][0]["revision_id"], 1)
+
+        ch = self._invoke(
+            by_name["check_wikipedia_claims"],
+            {
+                "checks": [
+                    {"name": "alive", "question": "Is Ada Lovelace alive?"},
+                    {"name": "born", "question": "Year born?", "type": "number"},
+                ],
+                "type": "yes_no",
+            },
+        )
+        self.assertEqual(
+            ToolFake.calls[-1]["body"]["checks"],
+            [
+                {"name": "alive", "question": "Is Ada Lovelace alive?", "type": "yes_no"},
+                {"name": "born", "question": "Year born?", "type": "number"},
+            ],
+        )
+        self.assertFalse(ch["checks"][0]["value"])
+        self.assertEqual(ch["checks"][1]["value"], 1815)
+
+        f = self._invoke(by_name["get_wikipedia_page_facts"], {"title": "Ada Lovelace", "as_of": "2020-06-01"})
+        self.assertEqual(ToolFake.calls[-1]["query"], {"as_of": "2020-06-01"})
+        self.assertEqual(f["infobox"]["type"], "person")
+
+    @unittest.skipUnless(HAVE_AGNO, "agno not installed")
+    def test_toolkit_sync_and_async_only_filter_single_builders_and_option_hint(self):
+        from agno.tools import Toolkit
+        from wikivectors.agno import (
+            WikiVectorsTools,
+            search_wikipedia_tool,
+            wikivectors_toolkit,
+            wikivectors_tools,
+        )
+
+        toolkit = wikivectors_toolkit(api_key="wv_live_test", base_url=self.base, limit=4)
+        self.assertIsInstance(toolkit, Toolkit)
+        self.assertIsInstance(toolkit, WikiVectorsTools)
+        expected_names = [
+            "search_wikipedia",
+            "get_wikipedia_pages",
+            "answer_wikipedia_question",
+            "check_wikipedia_claims",
+            "get_wikipedia_page_facts",
+        ]
+        self.assertEqual(list(toolkit.get_functions().keys()), expected_names)
+        self.assertEqual(list(toolkit.get_async_functions().keys()), expected_names)
+
+        # Agent accepts the Toolkit directly for both sync agent.run() and async agent.arun().
+        sync_text = self._run_with_mock_model([toolkit], "answer_wikipedia_question", {"question": "Who won?"})
+        self.assertIn("Spain", sync_text)
+
+        async_text = self._run_with_mock_model(
+            [toolkit], "get_wikipedia_page_facts", {"title": "Ada Lovelace"}, use_async=True
+        )
+        self.assertIn("Ada Lovelace", async_text)
+
+        # Direct async FunctionCall execution on the async variant also works.
+        afn = toolkit.get_async_functions()["search_wikipedia"]
+        afn.process_entrypoint()
+        a_out = self._ainvoke(afn, {"query": "Ada Lovelace"})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Ada Lovelace", "limit": 4})
+        self.assertEqual(a_out["results"][0]["title"], "2026 FIFA World Cup")
+
+        # `only=[...]` filters both sync and async tools in order.
+        subset = wikivectors_tools(
+            api_key="wv_live_test",
+            base_url=self.base,
+            only=["answer_wikipedia_question", "search_wikipedia"],
+        )
+        self.assertEqual([t.name for t in subset], ["answer_wikipedia_question", "search_wikipedia"])
+
+        sub_tk = wikivectors_toolkit(
+            api_key="wv_live_test",
+            base_url=self.base,
+            only=["get_wikipedia_page_facts"],
+        )
+        self.assertEqual(list(sub_tk.get_functions().keys()), ["get_wikipedia_page_facts"])
+        self.assertEqual(list(sub_tk.get_async_functions().keys()), ["get_wikipedia_page_facts"])
+
+        # Agno's native include_tools / exclude_tools kwargs pass through to Toolkit.
+        excl_tk = WikiVectorsTools(
+            api_key="wv_live_test",
+            base_url=self.base,
+            exclude_tools=["check_wikipedia_claims"],
+        )
+        self.assertNotIn("check_wikipedia_claims", excl_tk.get_functions())
+        self.assertNotIn("check_wikipedia_claims", excl_tk.get_async_functions())
+
+        with self.assertRaises(ValueError) as ctx:
+            wikivectors_tools(api_key="wv_live_test", base_url=self.base, only=["nope"])
+        self.assertIn("search_wikipedia", str(ctx.exception))
+
+        with self.assertRaises(ValueError) as ctx:
+            wikivectors_toolkit(api_key="wv_live_test", base_url=self.base, only=["nope"])
+        self.assertIn("search_wikipedia", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_tools(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_toolkit(apiKey="wv_live_test", base_url=self.base)
         self.assertIn("Did you mean api_key=", str(ctx.exception))
 
         single = search_wikipedia_tool(api_key="wv_live_test", base_url=self.base, limit=2)

@@ -15,7 +15,7 @@ We tested each one. Full method and data in the linked guides.
 - **Finds by meaning.** Ask in plain words; exact names still come first.
 - **Ready to cite.** Every result has the link, the page version and the license line.
 - **Never stale.** Edits on Wikipedia show up within the hour.
-- **One package, many ways in.** Python client, a terminal command, zero-dependency tools for OpenAI / Anthropic / Gemini, and native tools for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, and AWS Strands Agents.
+- **One package, many ways in.** Python client, a terminal command, zero-dependency tools for OpenAI / Anthropic / Gemini, and native tools for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, and Agno.
 
 **Free:** 1,000 searches a month, no card ([get a key](https://wikivectors.com/account)). Then $2 per 1,000, no subscription. [Try it in the browser](https://wikivectors.com/#try) with no key · [Docs](https://wikivectors.com/docs)
 
@@ -301,6 +301,27 @@ print(agent("Who won the 2026 FIFA World Cup?"))
 ```
 
 Or pass `tools=wikivectors_tools(limit=3)` (or single-tool builders like `search_wikipedia_tool()`).
+
+## Agno
+
+```bash
+pip install "wikivectors[agno]" openai
+```
+
+Native sync + async `agno.tools.Toolkit` (`WikiVectorsTools` / `wikivectors_toolkit()`) and `Function` tools (`search_wikipedia`, `get_wikipedia_pages`, `answer_wikipedia_question`, `check_wikipedia_claims`, `get_wikipedia_page_facts`):
+
+```python
+from agno.agent import Agent
+from wikivectors.agno import wikivectors_toolkit
+
+agent = Agent(
+    instructions="Verify facts using your Wikipedia tools and cite the permalink.",
+    tools=[wikivectors_toolkit(limit=3)],  # reads WIKIVECTORS_KEY; optional only=[...]
+)
+agent.print_response("Who won the 2026 FIFA World Cup?")
+```
+
+Or instantiate `WikiVectorsTools(limit=3)` directly (supporting `include_tools`, `exclude_tools`, `cache_results`, `add_instructions`), or pass `tools=wikivectors_tools(limit=3)` / single-tool builders like `search_wikipedia_tool()`.
 
 ## License
 
