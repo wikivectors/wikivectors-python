@@ -15,7 +15,7 @@ We tested each one. Full method and data in the linked guides.
 - **Finds by meaning.** Ask in plain words; exact names still come first.
 - **Ready to cite.** Every result has the link, the page version and the license line.
 - **Never stale.** Edits on Wikipedia show up within the hour.
-- **One package, many ways in.** Python client, a terminal command, zero-dependency tools for OpenAI / Anthropic / Gemini / Pydantic AI, and LangChain, LlamaIndex, CrewAI, and OpenAI Agents SDK tools.
+- **One package, many ways in.** Python client, a terminal command, zero-dependency tools for OpenAI / Anthropic / Gemini / Pydantic AI, and LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, and smolagents tools.
 
 **Free:** 1,000 searches a month, no card ([get a key](https://wikivectors.com/account)). Then $2 per 1,000, no subscription. [Try it in the browser](https://wikivectors.com/#try) with no key · [Docs](https://wikivectors.com/docs)
 
@@ -215,6 +215,25 @@ agent = Agent(
 )
 result = Runner.run_sync(agent, "Who won the 2026 FIFA World Cup?")
 print(result.final_output)
+```
+
+## Hugging Face smolagents
+
+```bash
+pip install "wikivectors[smolagents]"
+```
+
+Native `smolagents.Tool` subclasses for `CodeAgent` and `ToolCallingAgent` (`search_wikipedia`, `get_wikipedia_pages`, `answer_wikipedia_question`, `check_wikipedia_claims`, `get_wikipedia_page_facts`):
+
+```python
+from smolagents import CodeAgent, OpenAIModel
+from wikivectors.smolagents import wikivectors_tools
+
+agent = CodeAgent(
+    tools=wikivectors_tools(limit=3),  # reads WIKIVECTORS_KEY; optional only=[...]
+    model=OpenAIModel(model_id="gpt-4o-mini"),
+)
+print(agent.run("Who won the 2026 FIFA World Cup? Cite the Wikipedia permalink."))
 ```
 
 ## License
