@@ -15,7 +15,7 @@ We tested each one. Full method and data in the linked guides.
 - **Finds by meaning.** Ask in plain words; exact names still come first.
 - **Ready to cite.** Every result has the link, the page version and the license line.
 - **Never stale.** Edits on Wikipedia show up within the hour.
-- **One package, many ways in.** Python client, a terminal command, zero-dependency tools for OpenAI / Anthropic / Gemini, and native tools for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, and Pydantic AI.
+- **One package, many ways in.** Python client, a terminal command, zero-dependency tools for OpenAI / Anthropic / Gemini, and native tools for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, and Google ADK.
 
 **Free:** 1,000 searches a month, no card ([get a key](https://wikivectors.com/account)). Then $2 per 1,000, no subscription. [Try it in the browser](https://wikivectors.com/#try) with no key · [Docs](https://wikivectors.com/docs)
 
@@ -255,6 +255,28 @@ agent = Agent(
 )
 result = agent.run_sync("Who won the 2026 FIFA World Cup?")
 print(result.output)
+```
+
+Or pass `tools=wikivectors_tools(limit=3)` (or single-tool builders like `search_wikipedia_tool()`).
+
+## Google ADK
+
+```bash
+pip install "wikivectors[google-adk]"
+```
+
+Native `google.adk.tools.FunctionTool` objects and `WikiVectorsToolset` (`BaseToolset`) (`search_wikipedia`, `get_wikipedia_pages`, `answer_wikipedia_question`, `check_wikipedia_claims`, `get_wikipedia_page_facts`):
+
+```python
+from google.adk.agents import LlmAgent
+from wikivectors.google_adk import wikivectors_toolset
+
+agent = LlmAgent(
+    name="wikipedia_researcher",
+    model="gemini-2.5-flash",
+    instruction="Verify facts using your Wikipedia tools and cite the permalink.",
+    tools=[wikivectors_toolset(limit=3)],  # reads WIKIVECTORS_KEY; optional only=[...]
+)
 ```
 
 Or pass `tools=wikivectors_tools(limit=3)` (or single-tool builders like `search_wikipedia_tool()`).

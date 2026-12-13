@@ -1,8 +1,8 @@
-"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, and Pydantic AI integrations.
+"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, and Google ADK integrations.
 
 Runs against a local fake HTTP server. Framework tests skip cleanly when
-langchain-core, llama-index-core, crewai, openai-agents, smolagents, or
-pydantic-ai-slim is not installed, while shared helper tests always run.
+langchain-core, llama-index-core, crewai, openai-agents, smolagents,
+pydantic-ai-slim, or google-adk is not installed, while shared helper tests always run.
 """
 
 import asyncio
@@ -49,6 +49,12 @@ try:
     HAVE_PYDANTIC_AI = True
 except ImportError:
     HAVE_PYDANTIC_AI = False
+
+try:
+    import google.adk  # noqa: F401
+    HAVE_GOOGLE_ADK = True
+except ImportError:
+    HAVE_GOOGLE_ADK = False
 
 
 PASSAGE = {
@@ -842,6 +848,221 @@ class PydanticAIToolsTest(unittest.TestCase):
         )
         self.assertEqual(sub_ts.id, "wiki-facts")
         self.assertEqual(list(sub_ts.tools.keys()), ["get_wikipedia_page_facts"])
+
+        with self.assertRaises(ValueError) as ctx:
+            wikivectors_tools(api_key="wv_live_test", base_url=self.base, only=["nope"])
+        self.assertIn("search_wikipedia", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_tools(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_toolset(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+        single = search_wikipedia_tool(api_key="wv_live_test", base_url=self.base, limit=2)
+        out = self._invoke(single, {"query": "Ada Lovelace"})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Ada Lovelace", "limit": 2})
+        self.assertEqual(out["results"][0]["title"], "2026 FIFA World Cup")
+
+
+class GoogleADKToolsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = HTTPServer(("127.0.0.1", 0), ToolFake)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def setUp(self):
+        ToolFake.calls.clear()
+
+    def _invoke(self, tool, args):
+        return asyncio.run(tool.run_async(args=args, tool_context=None))
+
+    def _run_with_mock_llm(self, tools, tool_name, tool_args):
+        from google.adk.agents import LlmAgent
+        from google.adk.models.base_llm import BaseLlm
+        from google.adk.models.llm_request import LlmRequest
+        from google.adk.models.llm_response import LlmResponse
+        from google.adk.runners import InMemoryRunner
+        from google.genai import types
+
+        class _MockLlm(BaseLlm):
+            model: str = "mock-adk"
+            calls: int = 0
+
+            async def generate_content_async(self, llm_request: LlmRequest, stream: bool = False):
+                self.calls += 1
+                if self.calls == 1:
+                    yield LlmResponse(
+                        content=types.Content(
+                            role="model",
+                            parts=[types.Part.from_function_call(name=tool_name, args=tool_args)],
+                        )
+                    )
+                else:
+                    resp = llm_request.contents[-1].parts[0].function_response.response
+                    yield LlmResponse(
+                        content=types.Content(
+                            role="model",
+                            parts=[types.Part.from_text(text=f"RESULT: {json.dumps(resp)}")],
+                        )
+                    )
+
+        async def _go():
+            agent = LlmAgent(
+                name="wiki_test_agent",
+                model=_MockLlm(),
+                instruction="Use Wikipedia tools.",
+                tools=tools,
+            )
+            runner = InMemoryRunner(agent=agent, app_name="wv_test")
+            session = await runner.session_service.create_session(app_name="wv_test", user_id="u1")
+            out = ""
+            async for ev in runner.run_async(
+                user_id="u1",
+                session_id=session.id,
+                new_message=types.Content(role="user", parts=[types.Part.from_text(text="Who won?")]),
+            ):
+                if ev.is_final_response() and ev.content and ev.content.parts:
+                    out = "".join(p.text or "" for p in ev.content.parts)
+            await runner.close()
+            return out
+
+        return asyncio.run(_go())
+
+    @unittest.skipUnless(HAVE_GOOGLE_ADK, "google-adk not installed")
+    def test_wikivectors_tools_returns_five_tools_and_runs_each(self):
+        from google.adk.tools import FunctionTool
+        from wikivectors.google_adk import wikivectors_tools
+
+        tools = wikivectors_tools(api_key="wv_live_test", base_url=self.base, limit=3)
+        self.assertEqual(
+            [t.name for t in tools],
+            [
+                "search_wikipedia",
+                "get_wikipedia_pages",
+                "answer_wikipedia_question",
+                "check_wikipedia_claims",
+                "get_wikipedia_page_facts",
+            ],
+        )
+        for t in tools:
+            self.assertIsInstance(t, FunctionTool)
+            self.assertTrue(t.description)
+            decl = t._get_declaration()
+            self.assertIsNotNone(decl)
+            self.assertEqual(decl.name, t.name)
+            schema = decl.parameters_json_schema or {}
+            self.assertIn("properties", schema)
+            for prop in schema["properties"].values():
+                self.assertTrue(prop.get("description"), f"{t.name} missing parameter description")
+
+        # An actual Google ADK LlmAgent accepts all 5 tools and runs them via InMemoryRunner.
+        res_text = self._run_with_mock_llm(tools, "search_wikipedia", {"query": "who won"})
+        self.assertIn("2026 FIFA World Cup", res_text)
+
+        by_name = {t.name: t for t in tools}
+
+        s = self._invoke(by_name["search_wikipedia"], {"query": "who won"})
+        self.assertIsInstance(s, dict)
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 3})
+        self.assertEqual(s["results"][0]["title"], "2026 FIFA World Cup")
+        self.assertEqual(s["results"][0]["permalink"], PASSAGE["permalink"])
+        self.assertIn("CC BY-SA 4.0", s["license"])
+
+        self._invoke(by_name["search_wikipedia"], {"query": "who won", "limit": 2})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 2})
+
+        p = self._invoke(by_name["get_wikipedia_pages"], {"titles": ["Ada Lovelace"]})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"titles": ["Ada Lovelace"]})
+        self.assertTrue(p["pages"][0]["found"])
+
+        a = self._invoke(by_name["answer_wikipedia_question"], {"question": "Who won?"})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Who won?"})
+        self.assertEqual(a["answer"], "Spain")
+        self.assertEqual(a["sources"][0]["revision_id"], 1)
+
+        ch = self._invoke(
+            by_name["check_wikipedia_claims"],
+            {
+                "checks": [
+                    {"name": "alive", "question": "Is Ada Lovelace alive?"},
+                    {"name": "born", "question": "Year born?", "type": "number"},
+                ],
+                "type": "yes_no",
+            },
+        )
+        self.assertEqual(
+            ToolFake.calls[-1]["body"]["checks"],
+            [
+                {"name": "alive", "question": "Is Ada Lovelace alive?", "type": "yes_no"},
+                {"name": "born", "question": "Year born?", "type": "number"},
+            ],
+        )
+        self.assertFalse(ch["checks"][0]["value"])
+        self.assertEqual(ch["checks"][1]["value"], 1815)
+
+        f = self._invoke(by_name["get_wikipedia_page_facts"], {"title": "Ada Lovelace", "as_of": "2020-06-01"})
+        self.assertEqual(ToolFake.calls[-1]["query"], {"as_of": "2020-06-01"})
+        self.assertEqual(f["infobox"]["type"], "person")
+
+    @unittest.skipUnless(HAVE_GOOGLE_ADK, "google-adk not installed")
+    def test_toolset_only_filter_prefix_single_builders_and_option_hint(self):
+        from google.adk.tools.base_toolset import BaseToolset
+        from wikivectors.google_adk import (
+            WikiVectorsToolset,
+            search_wikipedia_tool,
+            wikivectors_tools,
+            wikivectors_toolset,
+        )
+
+        ts = wikivectors_toolset(api_key="wv_live_test", base_url=self.base, limit=4)
+        self.assertIsInstance(ts, BaseToolset)
+        self.assertIsInstance(ts, WikiVectorsToolset)
+        ts_tools = asyncio.run(ts.get_tools())
+        self.assertEqual(
+            [t.name for t in ts_tools],
+            [
+                "search_wikipedia",
+                "get_wikipedia_pages",
+                "answer_wikipedia_question",
+                "check_wikipedia_claims",
+                "get_wikipedia_page_facts",
+            ],
+        )
+
+        # Agent accepts the BaseToolset directly.
+        res_text = self._run_with_mock_llm([ts], "answer_wikipedia_question", {"question": "Who won?"})
+        self.assertIn("Spain", res_text)
+
+        subset = wikivectors_tools(
+            api_key="wv_live_test",
+            base_url=self.base,
+            only=["answer_wikipedia_question", "search_wikipedia"],
+        )
+        self.assertEqual([t.name for t in subset], ["answer_wikipedia_question", "search_wikipedia"])
+
+        sub_ts = wikivectors_toolset(
+            api_key="wv_live_test",
+            base_url=self.base,
+            only=["get_wikipedia_page_facts"],
+            tool_name_prefix="wv",
+        )
+        prefixed = asyncio.run(sub_ts.get_tools_with_prefix())
+        self.assertEqual([t.name for t in prefixed], ["wv_get_wikipedia_page_facts"])
+
+        filtered_ts = WikiVectorsToolset(
+            api_key="wv_live_test",
+            base_url=self.base,
+            tool_filter=["search_wikipedia"],
+        )
+        self.assertEqual([t.name for t in asyncio.run(filtered_ts.get_tools())], ["search_wikipedia"])
 
         with self.assertRaises(ValueError) as ctx:
             wikivectors_tools(api_key="wv_live_test", base_url=self.base, only=["nope"])
