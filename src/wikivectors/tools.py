@@ -18,8 +18,12 @@ Google Gemini (google-genai SDK manual loop or Gemini REST API):
     # Pass tools.gemini() to types.GenerateContentConfig(tools=...)
     # Execute a function call: result = tools.call(fc.name, fc.args)
 
-Plain typed Python functions (Google GenAI auto-calling / ADK, Pydantic AI, OpenAI Agents SDK):
+Plain typed Python functions (Google GenAI auto-calling / ADK, Pydantic AI):
     fns = tools.functions()
+
+OpenAI Agents SDK (native strict FunctionTool objects):
+    from wikivectors.openai_agents import wikivectors_tools
+    tools = wikivectors_tools(limit=3)
 """
 
 import copy

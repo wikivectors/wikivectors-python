@@ -1,10 +1,11 @@
-"""Tests for LangChain, LlamaIndex, and CrewAI agent integrations.
+"""Tests for LangChain, LlamaIndex, CrewAI, and OpenAI Agents SDK integrations.
 
 Runs against a local fake HTTP server. Framework tests skip cleanly when
-langchain-core, llama-index-core, or crewai is not installed, while shared
-helper tests always run.
+langchain-core, llama-index-core, crewai, or openai-agents is not installed,
+while shared helper tests always run.
 """
 
+import asyncio
 import json
 import threading
 import unittest
@@ -30,6 +31,12 @@ try:
     HAVE_CREWAI = True
 except ImportError:
     HAVE_CREWAI = False
+
+try:
+    import agents  # noqa: F401
+    HAVE_OPENAI_AGENTS = True
+except ImportError:
+    HAVE_OPENAI_AGENTS = False
 
 
 PASSAGE = {
@@ -450,6 +457,131 @@ class CrewAIToolsTest(unittest.TestCase):
 
         direct = WikiVectorsSearchTool(api_key="wv_live_test", base_url=self.base, limit=2)
         out = json.loads(direct.run(query="Ada Lovelace"))
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Ada Lovelace", "limit": 2})
+        self.assertEqual(out["results"][0]["title"], "2026 FIFA World Cup")
+
+
+class OpenAIAgentsToolsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = HTTPServer(("127.0.0.1", 0), ToolFake)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def setUp(self):
+        ToolFake.calls.clear()
+
+    def _invoke(self, tool, args):
+        from agents.tool_context import ToolContext
+        from agents.usage import Usage
+
+        payload = json.dumps(args)
+        ctx = ToolContext(
+            context=None,
+            usage=Usage(),
+            tool_name=tool.name,
+            tool_call_id="call_test_1",
+            tool_arguments=payload,
+        )
+        return asyncio.run(tool.on_invoke_tool(ctx, payload))
+
+    @unittest.skipUnless(HAVE_OPENAI_AGENTS, "openai-agents not installed")
+    def test_wikivectors_tools_returns_five_strict_function_tools_and_runs_each(self):
+        from agents import Agent, FunctionTool
+        from wikivectors.openai_agents import wikivectors_tools
+
+        tools = wikivectors_tools(api_key="wv_live_test", base_url=self.base, limit=3)
+        self.assertEqual(
+            [t.name for t in tools],
+            [
+                "search_wikipedia",
+                "get_wikipedia_pages",
+                "answer_wikipedia_question",
+                "check_wikipedia_claims",
+                "get_wikipedia_page_facts",
+            ],
+        )
+        for t in tools:
+            self.assertIsInstance(t, FunctionTool)
+            self.assertTrue(t.description)
+            self.assertTrue(t.strict_json_schema)
+            self.assertIs(t.params_json_schema.get("additionalProperties"), False)
+            self.assertIn("properties", t.params_json_schema)
+            for prop in t.params_json_schema["properties"].values():
+                self.assertTrue(prop.get("description"), f"{t.name} missing parameter description")
+
+        # An actual OpenAI Agents SDK Agent accepts all 5 tools cleanly.
+        agent = Agent(name="Wikipedia Researcher", instructions="Use Wikipedia tools.", tools=tools)
+        self.assertEqual(len(agent.tools), 5)
+
+        by_name = {t.name: t for t in tools}
+
+        s_raw = self._invoke(by_name["search_wikipedia"], {"query": "who won", "limit": None})
+        self.assertIsInstance(s_raw, str)
+        s = json.loads(s_raw)
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 3})
+        self.assertEqual(s["results"][0]["title"], "2026 FIFA World Cup")
+        self.assertEqual(s["results"][0]["permalink"], PASSAGE["permalink"])
+        self.assertIn("CC BY-SA 4.0", s["license"])
+
+        self._invoke(by_name["search_wikipedia"], {"query": "who won", "limit": 2})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 2})
+
+        p = json.loads(self._invoke(by_name["get_wikipedia_pages"], {"titles": ["Ada Lovelace"]}))
+        self.assertEqual(ToolFake.calls[-1]["body"], {"titles": ["Ada Lovelace"]})
+        self.assertTrue(p["pages"][0]["found"])
+
+        a = json.loads(self._invoke(by_name["answer_wikipedia_question"], {"question": "Who won?"}))
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Who won?"})
+        self.assertEqual(a["answer"], "Spain")
+        self.assertEqual(a["sources"][0]["revision_id"], 1)
+
+        ch = json.loads(self._invoke(by_name["check_wikipedia_claims"], {
+            "checks": [
+                {"name": "alive", "question": "Is Ada Lovelace alive?", "type": None, "options": None},
+                {"name": "born", "question": "Year born?", "type": "number", "options": None},
+            ],
+            "type": "yes_no",
+        }))
+        self.assertEqual(
+            ToolFake.calls[-1]["body"]["checks"],
+            [
+                {"name": "alive", "question": "Is Ada Lovelace alive?", "type": "yes_no"},
+                {"name": "born", "question": "Year born?", "type": "number"},
+            ],
+        )
+        self.assertFalse(ch["checks"][0]["value"])
+        self.assertEqual(ch["checks"][1]["value"], 1815)
+
+        f = json.loads(self._invoke(by_name["get_wikipedia_page_facts"], {"title": "Ada Lovelace", "as_of": "2020-06-01"}))
+        self.assertEqual(ToolFake.calls[-1]["query"], {"as_of": "2020-06-01"})
+        self.assertEqual(f["infobox"]["type"], "person")
+
+    @unittest.skipUnless(HAVE_OPENAI_AGENTS, "openai-agents not installed")
+    def test_only_filter_unknown_tool_single_builders_and_option_hint(self):
+        from wikivectors.openai_agents import search_wikipedia_tool, wikivectors_tools
+
+        subset = wikivectors_tools(
+            api_key="wv_live_test",
+            base_url=self.base,
+            only=["answer_wikipedia_question", "search_wikipedia"],
+        )
+        self.assertEqual([t.name for t in subset], ["answer_wikipedia_question", "search_wikipedia"])
+
+        with self.assertRaises(ValueError) as ctx:
+            wikivectors_tools(api_key="wv_live_test", base_url=self.base, only=["nope"])
+        self.assertIn("search_wikipedia", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_tools(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+        single = search_wikipedia_tool(api_key="wv_live_test", base_url=self.base, limit=2)
+        out = json.loads(self._invoke(single, {"query": "Ada Lovelace", "limit": None}))
         self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Ada Lovelace", "limit": 2})
         self.assertEqual(out["results"][0]["title"], "2026 FIFA World Cup")
 
