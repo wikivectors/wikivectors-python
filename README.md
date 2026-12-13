@@ -15,7 +15,7 @@ We tested each one. Full method and data in the linked guides.
 - **Finds by meaning.** Ask in plain words; exact names still come first.
 - **Ready to cite.** Every result has the link, the page version and the license line.
 - **Never stale.** Edits on Wikipedia show up within the hour.
-- **One package, many ways in.** Python client, a terminal command, zero-dependency tools for OpenAI / Anthropic / Gemini, and native tools for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, and Microsoft Agent Framework.
+- **One package, many ways in.** Python client, a terminal command, zero-dependency tools for OpenAI / Anthropic / Gemini, and native tools for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, Microsoft Agent Framework, and AutoGen.
 
 **Free:** 1,000 searches a month, no card ([get a key](https://wikivectors.com/account)). Then $2 per 1,000, no subscription. [Try it in the browser](https://wikivectors.com/#try) with no key · [Docs](https://wikivectors.com/docs)
 
@@ -350,6 +350,40 @@ asyncio.run(main())
 ```
 
 Or use single-tool builders like `search_wikipedia_tool(limit=3)`.
+
+## AutoGen
+
+```bash
+pip install "wikivectors[autogen]" autogen-agentchat "autogen-ext[openai]"
+```
+
+Native async `autogen_core.tools.FunctionTool` objects and `StaticWorkbench` (`wikivectors_workbench()`) (`search_wikipedia`, `get_wikipedia_pages`, `answer_wikipedia_question`, `check_wikipedia_claims`, `get_wikipedia_page_facts`):
+
+```python
+import asyncio
+from autogen_agentchat.agents import AssistantAgent
+from autogen_ext.models.openai import OpenAIChatCompletionClient
+from wikivectors.autogen import wikivectors_tools
+
+async def main():
+    model_client = OpenAIChatCompletionClient(model="gpt-4o-mini")
+    try:
+        agent = AssistantAgent(
+            name="wikipedia_researcher",
+            model_client=model_client,
+            system_message="Verify facts using your Wikipedia tools and cite the permalink.",
+            tools=wikivectors_tools(limit=3),  # reads WIKIVECTORS_KEY; optional only=[...]
+            reflect_on_tool_use=True,
+        )
+        result = await agent.run(task="Who won the 2026 FIFA World Cup?")
+        print(result.messages[-1].content)
+    finally:
+        await model_client.close()
+
+asyncio.run(main())
+```
+
+Or pass `workbench=wikivectors_workbench(limit=3)` (a `StaticWorkbench`) or use single-tool builders like `search_wikipedia_tool(limit=3)`.
 
 ## License
 

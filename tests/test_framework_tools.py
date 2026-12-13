@@ -1,8 +1,8 @@
-"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, and Microsoft Agent Framework integrations.
+"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, Microsoft Agent Framework, and AutoGen integrations.
 
 Runs against a local fake HTTP server. Framework tests skip cleanly when
 langchain-core, llama-index-core, crewai, openai-agents, smolagents,
-pydantic-ai-slim, google-adk, strands-agents, agno, or agent-framework-core is not installed, while shared helper tests always run.
+pydantic-ai-slim, google-adk, strands-agents, agno, agent-framework-core, or autogen-core is not installed, while shared helper tests always run.
 """
 
 import asyncio
@@ -73,6 +73,18 @@ try:
     HAVE_AGENT_FRAMEWORK = True
 except ImportError:
     HAVE_AGENT_FRAMEWORK = False
+
+try:
+    import autogen_core  # noqa: F401
+    HAVE_AUTOGEN = True
+except ImportError:
+    HAVE_AUTOGEN = False
+
+try:
+    import autogen_agentchat  # noqa: F401
+    HAVE_AUTOGEN_AGENTCHAT = True
+except ImportError:
+    HAVE_AUTOGEN_AGENTCHAT = False
 
 
 PASSAGE = {
@@ -1732,6 +1744,293 @@ class AgentFrameworkTests(unittest.TestCase):
         self.assertEqual(answer_wikipedia_question_tool(api_key="wv_live_test", base_url=self.base).name, "answer_wikipedia_question")
         self.assertEqual(check_wikipedia_claims_tool(api_key="wv_live_test", base_url=self.base).name, "check_wikipedia_claims")
         self.assertEqual(get_wikipedia_page_facts_tool(api_key="wv_live_test", base_url=self.base).name, "get_wikipedia_page_facts")
+
+
+class AutoGenTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = HTTPServer(("127.0.0.1", 0), ToolFake)
+        cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
+        cls.thread = threading.Thread(target=cls.srv.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def setUp(self):
+        ToolFake.calls.clear()
+
+    def _invoke(self, tool_obj, args):
+        from autogen_core import CancellationToken
+
+        raw = asyncio.run(tool_obj.run_json(args, CancellationToken()))
+        as_text = tool_obj.return_value_as_string(raw)
+        return json.loads(as_text)
+
+    def _run_with_mock_client(self, tool_name, tool_args, *, tools=None, workbench=None):
+        from autogen_agentchat.agents import AssistantAgent
+        from autogen_core import FunctionCall
+        from autogen_core.models import (
+            ChatCompletionClient,
+            CreateResult,
+            FunctionExecutionResultMessage,
+            ModelFamily,
+            RequestUsage,
+        )
+
+        class _MockChatClient(ChatCompletionClient):
+            def __init__(self):
+                self.seen_tool_names = []
+                self._turn = 0
+                self._usage = RequestUsage(prompt_tokens=1, completion_tokens=1)
+
+            @property
+            def model_info(self):
+                return {
+                    "vision": False,
+                    "function_calling": True,
+                    "json_output": True,
+                    "family": ModelFamily.UNKNOWN,
+                    "structured_output": False,
+                }
+
+            @property
+            def capabilities(self):
+                return self.model_info
+
+            def actual_usage(self):
+                return self._usage
+
+            def total_usage(self):
+                return self._usage
+
+            def count_tokens(self, messages, *, tools=()):
+                return 10
+
+            def remaining_tokens(self, messages, *, tools=()):
+                return 1000
+
+            async def close(self):
+                return None
+
+            async def create(
+                self,
+                messages,
+                *,
+                tools=(),
+                tool_choice="auto",
+                json_output=None,
+                extra_create_args=None,
+                cancellation_token=None,
+            ):
+                self._turn += 1
+                if self._turn == 1:
+                    self.seen_tool_names = [
+                        t["name"] if isinstance(t, dict) else t.name for t in tools
+                    ]
+                    return CreateResult(
+                        finish_reason="function_calls",
+                        content=[
+                            FunctionCall(
+                                id="call_1",
+                                name=tool_name,
+                                arguments=json.dumps(tool_args),
+                            )
+                        ],
+                        usage=self._usage,
+                        cached=False,
+                    )
+                tool_text = ""
+                for m in reversed(messages):
+                    if isinstance(m, FunctionExecutionResultMessage):
+                        tool_text = m.content[-1].content
+                        break
+                return CreateResult(
+                    finish_reason="stop",
+                    content=f"RESULT: {tool_text}",
+                    usage=self._usage,
+                    cached=False,
+                )
+
+            def create_stream(self, *args, **kwargs):
+                raise NotImplementedError
+
+        client = _MockChatClient()
+        kwargs = {"tools": tools} if tools is not None else {"workbench": workbench}
+        agent = AssistantAgent(
+            name="wikipedia_researcher",
+            model_client=client,
+            system_message="Verify facts using Wikipedia tools.",
+            reflect_on_tool_use=True,
+            **kwargs,
+        )
+        result = asyncio.run(agent.run(task="Who won?"))
+        return result.messages[-1].content, client.seen_tool_names
+
+    @unittest.skipUnless(HAVE_AUTOGEN, "autogen-core not installed")
+    def test_wikivectors_tools_returns_five_function_tools_and_runs_each(self):
+        from autogen_core.tools import FunctionTool
+        from wikivectors.autogen import wikivectors_tools
+
+        tools = wikivectors_tools(api_key="wv_live_test", base_url=self.base, limit=3)
+        expected = [
+            "search_wikipedia",
+            "get_wikipedia_pages",
+            "answer_wikipedia_question",
+            "check_wikipedia_claims",
+            "get_wikipedia_page_facts",
+        ]
+        self.assertEqual([t.name for t in tools], expected)
+        for t in tools:
+            self.assertIsInstance(t, FunctionTool)
+            self.assertTrue(t.description)
+            schema = t.schema
+            self.assertEqual(schema["name"], t.name)
+            self.assertTrue(schema.get("description"))
+            props = schema["parameters"]["properties"]
+            self.assertTrue(props)
+            for pname, prop in props.items():
+                self.assertTrue(prop.get("description"), f"{t.name}.{pname} missing parameter description")
+
+        by_name = {t.name: t for t in tools}
+
+        s = self._invoke(by_name["search_wikipedia"], {"query": "who won"})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 3})
+        self.assertEqual(s["results"][0]["title"], "2026 FIFA World Cup")
+        self.assertEqual(s["results"][0]["permalink"], PASSAGE["permalink"])
+        self.assertIn("CC BY-SA 4.0", s["license"])
+
+        self._invoke(by_name["search_wikipedia"], {"query": "who won", "limit": 2})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 2})
+
+        p = self._invoke(by_name["get_wikipedia_pages"], {"titles": ["Ada Lovelace"]})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"titles": ["Ada Lovelace"]})
+        self.assertTrue(p["pages"][0]["found"])
+
+        a = self._invoke(by_name["answer_wikipedia_question"], {"question": "Who won?"})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Who won?"})
+        self.assertEqual(a["answer"], "Spain")
+        self.assertEqual(a["sources"][0]["revision_id"], 1)
+
+        ch = self._invoke(
+            by_name["check_wikipedia_claims"],
+            {
+                "checks": [
+                    {"name": "alive", "question": "Is Ada Lovelace alive?"},
+                    {"name": "born", "question": "Year born?", "type": "number"},
+                ],
+                "type": "yes_no",
+            },
+        )
+        self.assertEqual(
+            ToolFake.calls[-1]["body"]["checks"],
+            [
+                {"name": "alive", "question": "Is Ada Lovelace alive?", "type": "yes_no"},
+                {"name": "born", "question": "Year born?", "type": "number"},
+            ],
+        )
+        self.assertFalse(ch["checks"][0]["value"])
+        self.assertEqual(ch["checks"][1]["value"], 1815)
+
+        f = self._invoke(by_name["get_wikipedia_page_facts"], {"title": "Ada Lovelace", "as_of": "2020-06-01"})
+        self.assertEqual(ToolFake.calls[-1]["query"], {"as_of": "2020-06-01"})
+        self.assertEqual(f["infobox"]["type"], "person")
+
+    @unittest.skipUnless(HAVE_AUTOGEN, "autogen-core not installed")
+    def test_workbench_only_filter_single_builders_and_option_hint(self):
+        from autogen_core import CancellationToken
+        from autogen_core.tools import StaticWorkbench
+        from wikivectors.autogen import (
+            answer_wikipedia_question_tool,
+            check_wikipedia_claims_tool,
+            get_wikipedia_page_facts_tool,
+            get_wikipedia_pages_tool,
+            search_wikipedia_tool,
+            wikivectors_tools,
+            wikivectors_workbench,
+        )
+
+        wb = wikivectors_workbench(api_key="wv_live_test", base_url=self.base, limit=4)
+        self.assertIsInstance(wb, StaticWorkbench)
+        listed = asyncio.run(wb.list_tools())
+        self.assertEqual(
+            [t["name"] for t in listed],
+            [
+                "search_wikipedia",
+                "get_wikipedia_pages",
+                "answer_wikipedia_question",
+                "check_wikipedia_claims",
+                "get_wikipedia_page_facts",
+            ],
+        )
+        wb_res = asyncio.run(wb.call_tool("search_wikipedia", {"query": "who won"}, CancellationToken()))
+        self.assertFalse(wb_res.is_error)
+        wb_data = json.loads(wb_res.to_text())
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 4})
+        self.assertEqual(wb_data["results"][0]["title"], "2026 FIFA World Cup")
+
+        subset = wikivectors_tools(
+            api_key="wv_live_test",
+            base_url=self.base,
+            only=["answer_wikipedia_question", "search_wikipedia"],
+        )
+        self.assertEqual([t.name for t in subset], ["answer_wikipedia_question", "search_wikipedia"])
+
+        sub_wb = wikivectors_workbench(
+            api_key="wv_live_test",
+            base_url=self.base,
+            only=["get_wikipedia_page_facts"],
+        )
+        self.assertEqual([t["name"] for t in asyncio.run(sub_wb.list_tools())], ["get_wikipedia_page_facts"])
+
+        with self.assertRaises(ValueError) as ctx:
+            wikivectors_tools(api_key="wv_live_test", base_url=self.base, only=["nope"])
+        self.assertIn("search_wikipedia", str(ctx.exception))
+
+        with self.assertRaises(ValueError) as ctx:
+            wikivectors_workbench(api_key="wv_live_test", base_url=self.base, only=["nope"])
+        self.assertIn("search_wikipedia", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_tools(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_workbench(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+        single = search_wikipedia_tool(api_key="wv_live_test", base_url=self.base, limit=2)
+        out = self._invoke(single, {"query": "Ada Lovelace"})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Ada Lovelace", "limit": 2})
+        self.assertEqual(out["results"][0]["title"], "2026 FIFA World Cup")
+
+        self.assertEqual(get_wikipedia_pages_tool(api_key="wv_live_test", base_url=self.base).name, "get_wikipedia_pages")
+        self.assertEqual(answer_wikipedia_question_tool(api_key="wv_live_test", base_url=self.base).name, "answer_wikipedia_question")
+        self.assertEqual(check_wikipedia_claims_tool(api_key="wv_live_test", base_url=self.base).name, "check_wikipedia_claims")
+        self.assertEqual(get_wikipedia_page_facts_tool(api_key="wv_live_test", base_url=self.base).name, "get_wikipedia_page_facts")
+
+    @unittest.skipUnless(HAVE_AUTOGEN and HAVE_AUTOGEN_AGENTCHAT, "autogen-agentchat not installed")
+    def test_assistant_agent_runs_tools_and_workbench_end_to_end(self):
+        from wikivectors.autogen import wikivectors_tools, wikivectors_workbench
+
+        expected = [
+            "search_wikipedia",
+            "get_wikipedia_pages",
+            "answer_wikipedia_question",
+            "check_wikipedia_claims",
+            "get_wikipedia_page_facts",
+        ]
+        tools = wikivectors_tools(api_key="wv_live_test", base_url=self.base, limit=3)
+        res_text, seen = self._run_with_mock_client("search_wikipedia", {"query": "who won"}, tools=tools)
+        self.assertEqual(seen, expected)
+        self.assertIn("2026 FIFA World Cup", res_text)
+
+        wb = wikivectors_workbench(api_key="wv_live_test", base_url=self.base, limit=3)
+        wb_text, wb_seen = self._run_with_mock_client("answer_wikipedia_question", {"question": "Who won?"}, workbench=wb)
+        self.assertEqual(wb_seen, expected)
+        self.assertIn("Spain", wb_text)
 
 
 if __name__ == "__main__":
