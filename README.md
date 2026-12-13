@@ -15,7 +15,7 @@ We tested each one. Full method and data in the linked guides.
 - **Finds by meaning.** Ask in plain words; exact names still come first.
 - **Ready to cite.** Every result has the link, the page version and the license line.
 - **Never stale.** Edits on Wikipedia show up within the hour.
-- **One package, many ways in.** Python client, a terminal command, and LangChain and LlamaIndex retrievers and agent tools.
+- **One package, many ways in.** Python client, a terminal command, zero-dependency tools for OpenAI / Anthropic / Gemini / Pydantic AI, and LangChain and LlamaIndex retrievers and agent tools.
 
 **Free:** 1,000 searches a month, no card ([get a key](https://wikivectors.com/account)). Then $2 per 1,000, no subscription. [Try it in the browser](https://wikivectors.com/#try) with no key · [Docs](https://wikivectors.com/docs)
 
@@ -103,6 +103,27 @@ by itself, up to 2 times; those calls never ran, so nothing is charged twice.
 Network trouble raises the same error: `unavailable` (we are restarting, a few seconds; retried),
 and status 0 with `cannot_connect` (refused; retried), `timeout` (the call may have run; not retried)
 or `connection_error`.
+
+## OpenAI, Anthropic, Gemini and Pydantic AI (no extra packages)
+
+Use `wikivectors.tools` directly with the OpenAI SDK (Chat Completions or Responses API, plus OpenRouter, Groq, Ollama and LM Studio), the Anthropic SDK, or any framework that accepts plain typed Python functions (Google GenAI / ADK, Pydantic AI, OpenAI Agents SDK):
+
+```python
+from wikivectors.tools import WikiVectorsTools
+
+tools = WikiVectorsTools(limit=3)  # reads WIKIVECTORS_KEY; optional only=[...]
+
+# Schemas:
+tools.openai_chat()       # OpenAI Chat Completions, OpenRouter, Groq, Ollama, LM Studio
+tools.openai_responses()  # OpenAI Responses API
+tools.anthropic()         # Anthropic Messages API
+tools.functions()         # Plain typed Python functions (Google GenAI / ADK, Pydantic AI)
+
+# Run a tool call returned by the model (accepts a dict or JSON string):
+result_json = tools.call_json(tool_call.function.name, tool_call.function.arguments)
+```
+
+Includes the same five tools: `search_wikipedia`, `get_wikipedia_pages`, `answer_wikipedia_question`, `check_wikipedia_claims`, and `get_wikipedia_page_facts`.
 
 ## LangChain
 
