@@ -15,7 +15,7 @@ We tested each one. Full method and data in the linked guides.
 - **Finds by meaning.** Ask in plain words; exact names still come first.
 - **Ready to cite.** Every result has the link, the page version and the license line.
 - **Never stale.** Edits on Wikipedia show up within the hour.
-- **One package, many ways in.** Python client, a terminal command, zero-dependency tools for OpenAI / Anthropic / Gemini / Pydantic AI, and LangChain and LlamaIndex retrievers and agent tools.
+- **One package, many ways in.** Python client, a terminal command, zero-dependency tools for OpenAI / Anthropic / Gemini / Pydantic AI, and LangChain, LlamaIndex and CrewAI agent tools.
 
 **Free:** 1,000 searches a month, no card ([get a key](https://wikivectors.com/account)). Then $2 per 1,000, no subscription. [Try it in the browser](https://wikivectors.com/#try) with no key · [Docs](https://wikivectors.com/docs)
 
@@ -174,6 +174,26 @@ from wikivectors.llamaindex import WikiVectorsToolSpec
 
 tools = WikiVectorsToolSpec(limit=3).to_tool_list()
 # Or a subset: WikiVectorsToolSpec().to_tool_list(spec_functions=["search_wikipedia", "answer_wikipedia_question"])
+```
+
+## CrewAI
+
+```bash
+pip install "wikivectors[crewai]"
+```
+
+Agent tools (`BaseTool` subclasses for `Agent(tools=...)`: `search_wikipedia`, `get_wikipedia_pages`, `answer_wikipedia_question`, `check_wikipedia_claims`, `get_wikipedia_page_facts`):
+
+```python
+from crewai import Agent
+from wikivectors.crewai import wikivectors_tools
+
+agent = Agent(
+    role="Wikipedia Researcher",
+    goal="Answer questions using current English Wikipedia with links",
+    backstory="You verify every claim against current Wikipedia.",
+    tools=wikivectors_tools(limit=3),  # reads WIKIVECTORS_KEY; optional only=[...]
+)
 ```
 
 ## License

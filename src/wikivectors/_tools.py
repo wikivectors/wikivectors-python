@@ -1,4 +1,4 @@
-"""Shared tool runners for LangChain and LlamaIndex agent integrations."""
+"""Shared tool runners for LangChain, LlamaIndex, CrewAI, and direct agent integrations."""
 
 LICENSE = "Wikipedia text, CC BY-SA 4.0: cite the url."
 MAX_LIMIT = 10

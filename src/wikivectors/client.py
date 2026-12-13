@@ -91,7 +91,7 @@ class WikiVectors:
         out = []
         for c in checks:
             c = {"question": c} if isinstance(c, str) else dict(c)
-            if type and "type" not in c:
+            if type and not c.get("type"):
                 c["type"] = type
             out.append(_drop_none(c))
         url = self.base_url + "/v1/answer"

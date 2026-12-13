@@ -1,8 +1,8 @@
-"""Tests for LangChain BaseTools and LlamaIndex WikiVectorsToolSpec.
+"""Tests for LangChain, LlamaIndex, and CrewAI agent integrations.
 
 Runs against a local fake HTTP server. Framework tests skip cleanly when
-langchain-core or llama-index-core is not installed, while shared helper
-tests always run.
+langchain-core, llama-index-core, or crewai is not installed, while shared
+helper tests always run.
 """
 
 import json
@@ -24,6 +24,12 @@ try:
     HAVE_LI = True
 except ImportError:
     HAVE_LI = False
+
+try:
+    import crewai  # noqa: F401
+    HAVE_CREWAI = True
+except ImportError:
+    HAVE_CREWAI = False
 
 
 PASSAGE = {
@@ -176,6 +182,17 @@ class SharedToolsTest(unittest.TestCase):
         self.assertFalse(ch["checks"][0]["value"])
         self.assertTrue(ch["checks"][0]["answered"])
         self.assertEqual(ch["checks"][0]["sources"][0]["ref"], 1)
+
+        # Pydantic model_dump() leaves omitted optional fields as None; default type must still apply.
+        run_checks(
+            self.wv,
+            [{"name": None, "question": "Is Ada Lovelace alive?", "type": None, "options": None}],
+            type="yes_no",
+        )
+        self.assertEqual(
+            ToolFake.calls[-1]["body"],
+            {"checks": [{"question": "Is Ada Lovelace alive?", "type": "yes_no"}]},
+        )
 
         f = run_facts(self.wv, "Ada Lovelace", as_of="2020-06-01")
         self.assertEqual(ToolFake.calls[-1]["query"], {"as_of": "2020-06-01"})
@@ -336,6 +353,105 @@ class LlamaIndexToolSpecTest(unittest.TestCase):
         with self.assertRaises(TypeError) as ctx:
             WikiVectorsToolSpec(apiKey="wv_live_test", base_url=self.base)
         self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+
+class CrewAIToolsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = HTTPServer(("127.0.0.1", 0), ToolFake)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def setUp(self):
+        ToolFake.calls.clear()
+
+    @unittest.skipUnless(HAVE_CREWAI, "crewai not installed")
+    def test_wikivectors_tools_returns_five_basetools_and_runs_each(self):
+        from crewai.tools import BaseTool
+        from wikivectors.crewai import wikivectors_tools
+
+        tools = wikivectors_tools(api_key="wv_live_test", base_url=self.base, limit=3)
+        self.assertEqual(
+            [t.name for t in tools],
+            [
+                "search_wikipedia",
+                "get_wikipedia_pages",
+                "answer_wikipedia_question",
+                "check_wikipedia_claims",
+                "get_wikipedia_page_facts",
+            ],
+        )
+        for t in tools:
+            self.assertIsInstance(t, BaseTool)
+            self.assertTrue(t.description)
+            schema = t.args_schema.model_json_schema()
+            self.assertIn("properties", schema)
+            st = t.to_structured_tool()
+            self.assertEqual(st.name, t.name)
+
+        by_name = {t.name: t for t in tools}
+
+        s_raw = by_name["search_wikipedia"].run(query="who won")
+        self.assertIsInstance(s_raw, str)
+        s = json.loads(s_raw)
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 3})
+        self.assertEqual(s["results"][0]["title"], "2026 FIFA World Cup")
+        self.assertEqual(s["results"][0]["permalink"], PASSAGE["permalink"])
+        self.assertIn("CC BY-SA 4.0", s["license"])
+
+        p = json.loads(by_name["get_wikipedia_pages"].run(titles=["Ada Lovelace"]))
+        self.assertEqual(ToolFake.calls[-1]["body"], {"titles": ["Ada Lovelace"]})
+        self.assertTrue(p["pages"][0]["found"])
+
+        a = json.loads(by_name["answer_wikipedia_question"].run(question="Who won?"))
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Who won?"})
+        self.assertEqual(a["answer"], "Spain")
+        self.assertEqual(a["sources"][0]["revision_id"], 1)
+
+        ch = json.loads(by_name["check_wikipedia_claims"].run(
+            checks=[
+                {"name": "alive", "question": "Is Ada Lovelace alive?"},
+                {"name": "born", "question": "Year born?", "type": "number"},
+            ],
+            type="yes_no",
+        ))
+        self.assertEqual(
+            ToolFake.calls[-1]["body"]["checks"],
+            [
+                {"name": "alive", "question": "Is Ada Lovelace alive?", "type": "yes_no"},
+                {"name": "born", "question": "Year born?", "type": "number"},
+            ],
+        )
+        self.assertFalse(ch["checks"][0]["value"])
+        self.assertEqual(ch["checks"][1]["value"], 1815)
+
+        f = json.loads(by_name["get_wikipedia_page_facts"].run(title="Ada Lovelace", as_of="2020-06-01"))
+        self.assertEqual(ToolFake.calls[-1]["query"], {"as_of": "2020-06-01"})
+        self.assertEqual(f["infobox"]["type"], "person")
+
+    @unittest.skipUnless(HAVE_CREWAI, "crewai not installed")
+    def test_only_filter_unknown_tool_direct_class_and_option_hint(self):
+        from wikivectors.crewai import WikiVectorsSearchTool, wikivectors_tools
+
+        subset = wikivectors_tools(api_key="wv_live_test", base_url=self.base, only=["answer_wikipedia_question", "search_wikipedia"])
+        self.assertEqual([t.name for t in subset], ["answer_wikipedia_question", "search_wikipedia"])
+
+        with self.assertRaises(ValueError) as ctx:
+            wikivectors_tools(api_key="wv_live_test", base_url=self.base, only=["nope"])
+        self.assertIn("search_wikipedia", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_tools(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+        direct = WikiVectorsSearchTool(api_key="wv_live_test", base_url=self.base, limit=2)
+        out = json.loads(direct.run(query="Ada Lovelace"))
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Ada Lovelace", "limit": 2})
+        self.assertEqual(out["results"][0]["title"], "2026 FIFA World Cup")
 
 
 if __name__ == "__main__":
