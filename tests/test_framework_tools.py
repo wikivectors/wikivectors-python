@@ -1,8 +1,8 @@
-"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, and smolagents integrations.
+"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, and Pydantic AI integrations.
 
 Runs against a local fake HTTP server. Framework tests skip cleanly when
-langchain-core, llama-index-core, crewai, openai-agents, or smolagents is not
-installed, while shared helper tests always run.
+langchain-core, llama-index-core, crewai, openai-agents, smolagents, or
+pydantic-ai-slim is not installed, while shared helper tests always run.
 """
 
 import asyncio
@@ -43,6 +43,12 @@ try:
     HAVE_SMOLAGENTS = True
 except ImportError:
     HAVE_SMOLAGENTS = False
+
+try:
+    import pydantic_ai  # noqa: F401
+    HAVE_PYDANTIC_AI = True
+except ImportError:
+    HAVE_PYDANTIC_AI = False
 
 
 PASSAGE = {
@@ -692,6 +698,165 @@ class SmolagentsToolsTest(unittest.TestCase):
 
         direct = WikiVectorsSearchTool(api_key="wv_live_test", base_url=self.base, limit=2)
         out = json.loads(direct(query="Ada Lovelace"))
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Ada Lovelace", "limit": 2})
+        self.assertEqual(out["results"][0]["title"], "2026 FIFA World Cup")
+
+
+class PydanticAIToolsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = HTTPServer(("127.0.0.1", 0), ToolFake)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def setUp(self):
+        ToolFake.calls.clear()
+
+    def _invoke(self, tool, args):
+        return asyncio.run(tool.function(**args))
+
+    @unittest.skipUnless(HAVE_PYDANTIC_AI, "pydantic-ai-slim not installed")
+    def test_wikivectors_tools_returns_five_tools_and_runs_each(self):
+        from pydantic_ai import Agent, Tool
+        from pydantic_ai.models.test import TestModel
+        from wikivectors.pydantic_ai import wikivectors_tools
+
+        tools = wikivectors_tools(api_key="wv_live_test", base_url=self.base, limit=3)
+        self.assertEqual(
+            [t.name for t in tools],
+            [
+                "search_wikipedia",
+                "get_wikipedia_pages",
+                "answer_wikipedia_question",
+                "check_wikipedia_claims",
+                "get_wikipedia_page_facts",
+            ],
+        )
+        for t in tools:
+            self.assertIsInstance(t, Tool)
+            self.assertFalse(t.takes_ctx)
+            self.assertTrue(t.description)
+            schema = t.function_schema.json_schema
+            self.assertIs(schema.get("additionalProperties"), False)
+            self.assertIn("properties", schema)
+            for prop in schema["properties"].values():
+                self.assertTrue(prop.get("description"), f"{t.name} missing parameter description")
+
+        # An actual Pydantic AI Agent accepts all 5 tools and runs them end-to-end via TestModel.
+        agent = Agent(TestModel(call_tools=["search_wikipedia"]), tools=tools)
+        res = agent.run_sync("Who won?")
+        self.assertIn("2026 FIFA World Cup", res.output)
+
+        by_name = {t.name: t for t in tools}
+
+        s = self._invoke(by_name["search_wikipedia"], {"query": "who won"})
+        self.assertIsInstance(s, dict)
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 3})
+        self.assertEqual(s["results"][0]["title"], "2026 FIFA World Cup")
+        self.assertEqual(s["results"][0]["permalink"], PASSAGE["permalink"])
+        self.assertIn("CC BY-SA 4.0", s["license"])
+
+        self._invoke(by_name["search_wikipedia"], {"query": "who won", "limit": 2})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 2})
+
+        p = self._invoke(by_name["get_wikipedia_pages"], {"titles": ["Ada Lovelace"]})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"titles": ["Ada Lovelace"]})
+        self.assertTrue(p["pages"][0]["found"])
+
+        a = self._invoke(by_name["answer_wikipedia_question"], {"question": "Who won?"})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Who won?"})
+        self.assertEqual(a["answer"], "Spain")
+        self.assertEqual(a["sources"][0]["revision_id"], 1)
+
+        from wikivectors.pydantic_ai import _CheckItem
+
+        ch = self._invoke(
+            by_name["check_wikipedia_claims"],
+            {
+                "checks": [
+                    _CheckItem(name="alive", question="Is Ada Lovelace alive?"),
+                    _CheckItem(name="born", question="Year born?", type="number"),
+                ],
+                "type": "yes_no",
+            },
+        )
+        self.assertEqual(
+            ToolFake.calls[-1]["body"]["checks"],
+            [
+                {"name": "alive", "question": "Is Ada Lovelace alive?", "type": "yes_no"},
+                {"name": "born", "question": "Year born?", "type": "number"},
+            ],
+        )
+        self.assertFalse(ch["checks"][0]["value"])
+        self.assertEqual(ch["checks"][1]["value"], 1815)
+
+        f = self._invoke(by_name["get_wikipedia_page_facts"], {"title": "Ada Lovelace", "as_of": "2020-06-01"})
+        self.assertEqual(ToolFake.calls[-1]["query"], {"as_of": "2020-06-01"})
+        self.assertEqual(f["infobox"]["type"], "person")
+
+    @unittest.skipUnless(HAVE_PYDANTIC_AI, "pydantic-ai-slim not installed")
+    def test_toolset_only_filter_single_builders_and_option_hint(self):
+        from pydantic_ai import Agent, FunctionToolset
+        from pydantic_ai.models.test import TestModel
+        from wikivectors.pydantic_ai import (
+            search_wikipedia_tool,
+            wikivectors_tools,
+            wikivectors_toolset,
+        )
+
+        ts = wikivectors_toolset(api_key="wv_live_test", base_url=self.base, limit=4)
+        self.assertIsInstance(ts, FunctionToolset)
+        self.assertEqual(ts.id, "wikivectors")
+        self.assertEqual(
+            list(ts.tools.keys()),
+            [
+                "search_wikipedia",
+                "get_wikipedia_pages",
+                "answer_wikipedia_question",
+                "check_wikipedia_claims",
+                "get_wikipedia_page_facts",
+            ],
+        )
+
+        # Agent accepts the FunctionToolset directly.
+        agent = Agent(TestModel(call_tools=["answer_wikipedia_question"]), toolsets=[ts])
+        res = agent.run_sync("Who won?")
+        self.assertIn("Spain", res.output)
+
+        subset = wikivectors_tools(
+            api_key="wv_live_test",
+            base_url=self.base,
+            only=["answer_wikipedia_question", "search_wikipedia"],
+        )
+        self.assertEqual([t.name for t in subset], ["answer_wikipedia_question", "search_wikipedia"])
+
+        sub_ts = wikivectors_toolset(
+            api_key="wv_live_test",
+            base_url=self.base,
+            only=["get_wikipedia_page_facts"],
+            id="wiki-facts",
+        )
+        self.assertEqual(sub_ts.id, "wiki-facts")
+        self.assertEqual(list(sub_ts.tools.keys()), ["get_wikipedia_page_facts"])
+
+        with self.assertRaises(ValueError) as ctx:
+            wikivectors_tools(api_key="wv_live_test", base_url=self.base, only=["nope"])
+        self.assertIn("search_wikipedia", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_tools(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_toolset(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+        single = search_wikipedia_tool(api_key="wv_live_test", base_url=self.base, limit=2)
+        out = self._invoke(single, {"query": "Ada Lovelace"})
         self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Ada Lovelace", "limit": 2})
         self.assertEqual(out["results"][0]["title"], "2026 FIFA World Cup")
 

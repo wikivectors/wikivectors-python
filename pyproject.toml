@@ -5,12 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "wikivectors"
 dynamic = ["version"]
-description = "Fresh English Wikipedia for AI apps: search, answers, pages, facts and a change feed. A `wikivectors` command (works with no key), plus agent tools for OpenAI, OpenAI Agents SDK, Anthropic, Gemini, LangChain, LlamaIndex, CrewAI and smolagents."
+description = "Fresh English Wikipedia for AI apps: search, answers, pages, facts and a change feed. A `wikivectors` command (works with no key), plus agent tools for OpenAI, OpenAI Agents SDK, Anthropic, Gemini, LangChain, LlamaIndex, CrewAI, smolagents and Pydantic AI."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
 authors = [{ name = "WikiVectors" }]
-keywords = ["wikipedia", "rag", "retrieval", "openai", "openai-agents", "anthropic", "gemini", "langchain", "llamaindex", "crewai", "smolagents", "search", "llm", "grounding"]
+keywords = ["wikipedia", "rag", "retrieval", "openai", "openai-agents", "anthropic", "gemini", "langchain", "llamaindex", "crewai", "smolagents", "pydantic-ai", "search", "llm", "grounding"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Intended Audience :: Developers",
@@ -27,6 +27,7 @@ llamaindex = ["llama-index-core>=0.12"]
 crewai = ["crewai>=0.80"]
 openai-agents = ["openai-agents>=0.1"]
 smolagents = ["smolagents>=1.10"]
+pydantic-ai = ["pydantic-ai-slim>=1.0"]
 
 [project.urls]
 Homepage = "https://wikivectors.com"
