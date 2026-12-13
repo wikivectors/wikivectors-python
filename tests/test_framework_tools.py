@@ -1,8 +1,8 @@
-"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, and Agno integrations.
+"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, and Microsoft Agent Framework integrations.
 
 Runs against a local fake HTTP server. Framework tests skip cleanly when
 langchain-core, llama-index-core, crewai, openai-agents, smolagents,
-pydantic-ai-slim, google-adk, strands-agents, or agno is not installed, while shared helper tests always run.
+pydantic-ai-slim, google-adk, strands-agents, agno, or agent-framework-core is not installed, while shared helper tests always run.
 """
 
 import asyncio
@@ -67,6 +67,12 @@ try:
     HAVE_AGNO = True
 except ImportError:
     HAVE_AGNO = False
+
+try:
+    import agent_framework  # noqa: F401
+    HAVE_AGENT_FRAMEWORK = True
+except ImportError:
+    HAVE_AGENT_FRAMEWORK = False
 
 
 PASSAGE = {
@@ -1541,6 +1547,191 @@ class AgnoToolsTest(unittest.TestCase):
         out = self._invoke(single, {"query": "Ada Lovelace"})
         self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Ada Lovelace", "limit": 2})
         self.assertEqual(out["results"][0]["title"], "2026 FIFA World Cup")
+
+
+class AgentFrameworkTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = HTTPServer(("127.0.0.1", 0), ToolFake)
+        cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
+        cls.thread = threading.Thread(target=cls.srv.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def setUp(self):
+        ToolFake.calls.clear()
+
+    def _invoke(self, tool_obj, args):
+        contents = asyncio.run(tool_obj.invoke(arguments=args))
+        self.assertTrue(contents, f"{tool_obj.name} returned empty contents")
+        return json.loads(contents[0].text)
+
+    def _run_with_mock_client(self, tools, tool_name, tool_args):
+        from agent_framework import (
+            Agent,
+            BaseChatClient,
+            ChatResponse,
+            Content,
+            FunctionInvocationLayer,
+            Message,
+        )
+
+        class _MockChatClient(FunctionInvocationLayer, BaseChatClient):
+            def __init__(self):
+                super().__init__()
+                self.seen_tool_names = []
+                self._turn = 0
+
+            def _inner_get_response(self, *, messages, stream, options, **kwargs):
+                async def _go():
+                    self._turn += 1
+                    if self._turn == 1:
+                        self.seen_tool_names = [t.name for t in (options.get("tools") or [])]
+                        return ChatResponse(
+                            messages=[
+                                Message(
+                                    role="assistant",
+                                    contents=[
+                                        Content.from_function_call(
+                                            call_id="call_1",
+                                            name=tool_name,
+                                            arguments=json.dumps(tool_args),
+                                        )
+                                    ],
+                                )
+                            ]
+                        )
+                    tool_text = ""
+                    for m in reversed(messages):
+                        for c in m.contents:
+                            if getattr(c, "type", None) == "function_result":
+                                tool_text = str(c.result)
+                                break
+                        if tool_text:
+                            break
+                    return ChatResponse(messages=[Message(role="assistant", contents=[f"RESULT: {tool_text}"])])
+
+                return _go()
+
+        client = _MockChatClient()
+        agent = Agent(client=client, instructions="Verify facts using Wikipedia tools.", tools=tools)
+        response = asyncio.run(agent.run("Who won?"))
+        return response.text, client.seen_tool_names
+
+    @unittest.skipUnless(HAVE_AGENT_FRAMEWORK, "agent-framework-core not installed")
+    def test_wikivectors_tools_returns_five_function_tools_and_runs_each(self):
+        from agent_framework import FunctionTool
+        from wikivectors.agent_framework import wikivectors_tools
+
+        tools = wikivectors_tools(api_key="wv_live_test", base_url=self.base, limit=3)
+        expected = [
+            "search_wikipedia",
+            "get_wikipedia_pages",
+            "answer_wikipedia_question",
+            "check_wikipedia_claims",
+            "get_wikipedia_page_facts",
+        ]
+        self.assertEqual([t.name for t in tools], expected)
+        for t in tools:
+            self.assertIsInstance(t, FunctionTool)
+            self.assertEqual(t.approval_mode, "never_require")
+            self.assertTrue(t.description)
+            spec = t.to_json_schema_spec()
+            self.assertEqual(spec["type"], "function")
+            self.assertEqual(spec["function"]["name"], t.name)
+            props = spec["function"]["parameters"]["properties"]
+            self.assertTrue(props)
+            for pname, prop in props.items():
+                self.assertTrue(prop.get("description"), f"{t.name}.{pname} missing parameter description")
+
+        # An actual Microsoft Agent Framework Agent accepts all 5 tools and runs end-to-end.
+        res_text, seen = self._run_with_mock_client(tools, "search_wikipedia", {"query": "who won"})
+        self.assertEqual(seen, expected)
+        self.assertIn("2026 FIFA World Cup", res_text)
+
+        by_name = {t.name: t for t in tools}
+
+        s = self._invoke(by_name["search_wikipedia"], {"query": "who won"})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 3})
+        self.assertEqual(s["results"][0]["title"], "2026 FIFA World Cup")
+        self.assertEqual(s["results"][0]["permalink"], PASSAGE["permalink"])
+        self.assertIn("CC BY-SA 4.0", s["license"])
+
+        self._invoke(by_name["search_wikipedia"], {"query": "who won", "limit": 2})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 2})
+
+        p = self._invoke(by_name["get_wikipedia_pages"], {"titles": ["Ada Lovelace"]})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"titles": ["Ada Lovelace"]})
+        self.assertTrue(p["pages"][0]["found"])
+
+        a = self._invoke(by_name["answer_wikipedia_question"], {"question": "Who won?"})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Who won?"})
+        self.assertEqual(a["answer"], "Spain")
+        self.assertEqual(a["sources"][0]["revision_id"], 1)
+
+        ch = self._invoke(
+            by_name["check_wikipedia_claims"],
+            {
+                "checks": [
+                    {"name": "alive", "question": "Is Ada Lovelace alive?"},
+                    {"name": "born", "question": "Year born?", "type": "number"},
+                ],
+                "type": "yes_no",
+            },
+        )
+        self.assertEqual(
+            ToolFake.calls[-1]["body"]["checks"],
+            [
+                {"name": "alive", "question": "Is Ada Lovelace alive?", "type": "yes_no"},
+                {"name": "born", "question": "Year born?", "type": "number"},
+            ],
+        )
+        self.assertFalse(ch["checks"][0]["value"])
+        self.assertEqual(ch["checks"][1]["value"], 1815)
+
+        f = self._invoke(by_name["get_wikipedia_page_facts"], {"title": "Ada Lovelace", "as_of": "2020-06-01"})
+        self.assertEqual(ToolFake.calls[-1]["query"], {"as_of": "2020-06-01"})
+        self.assertEqual(f["infobox"]["type"], "person")
+
+    @unittest.skipUnless(HAVE_AGENT_FRAMEWORK, "agent-framework-core not installed")
+    def test_only_filter_single_builders_and_option_hint(self):
+        from wikivectors.agent_framework import (
+            answer_wikipedia_question_tool,
+            check_wikipedia_claims_tool,
+            get_wikipedia_page_facts_tool,
+            get_wikipedia_pages_tool,
+            search_wikipedia_tool,
+            wikivectors_tools,
+        )
+
+        subset = wikivectors_tools(
+            api_key="wv_live_test",
+            base_url=self.base,
+            only=["answer_wikipedia_question", "search_wikipedia"],
+        )
+        self.assertEqual([t.name for t in subset], ["answer_wikipedia_question", "search_wikipedia"])
+
+        with self.assertRaises(ValueError) as ctx:
+            wikivectors_tools(api_key="wv_live_test", base_url=self.base, only=["nope"])
+        self.assertIn("search_wikipedia", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_tools(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+        single = search_wikipedia_tool(api_key="wv_live_test", base_url=self.base, limit=2)
+        out = self._invoke(single, {"query": "Ada Lovelace"})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Ada Lovelace", "limit": 2})
+        self.assertEqual(out["results"][0]["title"], "2026 FIFA World Cup")
+
+        self.assertEqual(get_wikipedia_pages_tool(api_key="wv_live_test", base_url=self.base).name, "get_wikipedia_pages")
+        self.assertEqual(answer_wikipedia_question_tool(api_key="wv_live_test", base_url=self.base).name, "answer_wikipedia_question")
+        self.assertEqual(check_wikipedia_claims_tool(api_key="wv_live_test", base_url=self.base).name, "check_wikipedia_claims")
+        self.assertEqual(get_wikipedia_page_facts_tool(api_key="wv_live_test", base_url=self.base).name, "get_wikipedia_page_facts")
 
 
 if __name__ == "__main__":

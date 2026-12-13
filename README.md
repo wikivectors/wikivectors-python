@@ -15,7 +15,7 @@ We tested each one. Full method and data in the linked guides.
 - **Finds by meaning.** Ask in plain words; exact names still come first.
 - **Ready to cite.** Every result has the link, the page version and the license line.
 - **Never stale.** Edits on Wikipedia show up within the hour.
-- **One package, many ways in.** Python client, a terminal command, zero-dependency tools for OpenAI / Anthropic / Gemini, and native tools for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, and Agno.
+- **One package, many ways in.** Python client, a terminal command, zero-dependency tools for OpenAI / Anthropic / Gemini, and native tools for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, and Microsoft Agent Framework.
 
 **Free:** 1,000 searches a month, no card ([get a key](https://wikivectors.com/account)). Then $2 per 1,000, no subscription. [Try it in the browser](https://wikivectors.com/#try) with no key · [Docs](https://wikivectors.com/docs)
 
@@ -322,6 +322,34 @@ agent.print_response("Who won the 2026 FIFA World Cup?")
 ```
 
 Or instantiate `WikiVectorsTools(limit=3)` directly (supporting `include_tools`, `exclude_tools`, `cache_results`, `add_instructions`), or pass `tools=wikivectors_tools(limit=3)` / single-tool builders like `search_wikipedia_tool()`.
+
+## Microsoft Agent Framework
+
+```bash
+pip install "wikivectors[agent-framework]" agent-framework-openai
+```
+
+Native async `agent_framework.FunctionTool` objects (`search_wikipedia`, `get_wikipedia_pages`, `answer_wikipedia_question`, `check_wikipedia_claims`, `get_wikipedia_page_facts`):
+
+```python
+import asyncio
+from agent_framework import Agent
+from agent_framework.openai import OpenAIChatClient
+from wikivectors.agent_framework import wikivectors_tools
+
+async def main():
+    agent = Agent(
+        client=OpenAIChatClient(model="gpt-4o-mini"),
+        instructions="Verify facts using your Wikipedia tools and cite the permalink.",
+        tools=wikivectors_tools(limit=3),  # reads WIKIVECTORS_KEY; optional only=[...]
+    )
+    result = await agent.run("Who won the 2026 FIFA World Cup?")
+    print(result.text)
+
+asyncio.run(main())
+```
+
+Or use single-tool builders like `search_wikipedia_tool(limit=3)`.
 
 ## License
 
