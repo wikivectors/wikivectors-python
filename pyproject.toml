@@ -5,12 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "wikivectors"
 dynamic = ["version"]
-description = "Fresh English Wikipedia for AI apps: search, answers, pages, facts and a change feed. A `wikivectors` command (works with no key), plus agent tools for OpenAI, Anthropic, LangChain and LlamaIndex."
+description = "Fresh English Wikipedia for AI apps: search, answers, pages, facts and a change feed. A `wikivectors` command (works with no key), plus agent tools for OpenAI, Anthropic, Gemini, LangChain and LlamaIndex."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
 authors = [{ name = "WikiVectors" }]
-keywords = ["wikipedia", "rag", "retrieval", "openai", "anthropic", "langchain", "llamaindex", "search", "llm", "grounding"]
+keywords = ["wikipedia", "rag", "retrieval", "openai", "anthropic", "gemini", "langchain", "llamaindex", "search", "llm", "grounding"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Intended Audience :: Developers",

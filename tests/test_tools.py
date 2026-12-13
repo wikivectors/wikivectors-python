@@ -160,7 +160,14 @@ class ToolsTest(unittest.TestCase):
         self.assertEqual([x["function"]["name"] for x in sub.openai_chat()], ["answer_wikipedia_question", "search_wikipedia"])
         self.assertEqual([x["name"] for x in sub.openai_responses()], ["answer_wikipedia_question", "search_wikipedia"])
         self.assertEqual([x["name"] for x in sub.anthropic()], ["answer_wikipedia_question", "search_wikipedia"])
+        self.assertEqual(
+            [x["name"] for x in sub.gemini()[0]["functionDeclarations"]],
+            ["answer_wikipedia_question", "search_wikipedia"],
+        )
         self.assertEqual([fn.__name__ for fn in sub.functions()], ["answer_wikipedia_question", "search_wikipedia"])
+
+        empty = WikiVectorsTools(client=self.wv, only=[])
+        self.assertEqual(empty.gemini(), [])
 
     def test_unknown_tool_and_bad_option_hints(self):
         with self.assertRaises(ValueError) as ctx:
@@ -205,6 +212,21 @@ class ToolsTest(unittest.TestCase):
             self.assertEqual(r["parameters"], a["input_schema"])
             self.assertNotIn("function", r)
             self.assertNotIn("type", a)
+
+    def test_gemini_schema_shape_and_deep_copy(self):
+        t = WikiVectorsTools(client=self.wv, limit=3)
+        gem = t.gemini()
+        self.assertEqual(len(gem), 1)
+        decls = gem[0]["functionDeclarations"]
+        self.assertEqual(len(decls), 5)
+        for decl, resp in zip(decls, t.openai_responses()):
+            self.assertEqual(decl["name"], resp["name"])
+            self.assertEqual(decl["description"], resp["description"])
+            self.assertEqual(decl["parametersJsonSchema"], resp["parameters"])
+            self.assertNotIn("parameters", decl)
+        self.assertIn("default 3", decls[0]["parametersJsonSchema"]["properties"]["limit"]["description"])
+        decls[0]["parametersJsonSchema"]["required"].append("mutated")
+        self.assertEqual(t.gemini()[0]["functionDeclarations"][0]["parametersJsonSchema"]["required"], ["query"])
 
     def test_call_all_five_tools_dict_and_json_string(self):
         t = WikiVectorsTools(client=self.wv, limit=3)

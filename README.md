@@ -106,7 +106,7 @@ or `connection_error`.
 
 ## OpenAI, Anthropic, Gemini and Pydantic AI (no extra packages)
 
-Use `wikivectors.tools` directly with the OpenAI SDK (Chat Completions or Responses API, plus OpenRouter, Groq, Ollama and LM Studio), the Anthropic SDK, or any framework that accepts plain typed Python functions (Google GenAI / ADK, Pydantic AI, OpenAI Agents SDK):
+Use `wikivectors.tools` directly with the OpenAI SDK (Chat Completions or Responses API, plus OpenRouter, Groq, Ollama and LM Studio), the Anthropic SDK, Google Gemini (`google-genai` or the Gemini REST API), or any framework that accepts plain typed Python functions (Google GenAI auto-calling / ADK, Pydantic AI, OpenAI Agents SDK):
 
 ```python
 from wikivectors.tools import WikiVectorsTools
@@ -117,10 +117,12 @@ tools = WikiVectorsTools(limit=3)  # reads WIKIVECTORS_KEY; optional only=[...]
 tools.openai_chat()       # OpenAI Chat Completions, OpenRouter, Groq, Ollama, LM Studio
 tools.openai_responses()  # OpenAI Responses API
 tools.anthropic()         # Anthropic Messages API
+tools.gemini()            # Google Gemini (google-genai types.GenerateContentConfig / REST API)
 tools.functions()         # Plain typed Python functions (Google GenAI / ADK, Pydantic AI)
 
 # Run a tool call returned by the model (accepts a dict or JSON string):
-result_json = tools.call_json(tool_call.function.name, tool_call.function.arguments)
+result = tools.call(fc.name, fc.args)                                       # plain dict (e.g. Gemini)
+result_json = tools.call_json(tool_call.function.name, tool_call.function.arguments)  # JSON string
 ```
 
 Includes the same five tools: `search_wikipedia`, `get_wikipedia_pages`, `answer_wikipedia_question`, `check_wikipedia_claims`, and `get_wikipedia_page_facts`.

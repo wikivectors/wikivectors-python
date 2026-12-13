@@ -1,4 +1,4 @@
-"""Zero-dependency agent tools for OpenAI, Anthropic, and plain-function frameworks.
+"""Zero-dependency agent tools for OpenAI, Anthropic, Google Gemini, and plain-function frameworks.
 
 OpenAI Chat Completions (also OpenRouter, Groq, Ollama, LM Studio):
     from wikivectors.tools import WikiVectorsTools
@@ -14,7 +14,11 @@ OpenAI Responses API:
 Anthropic Messages API:
     # Pass tools.anthropic() to client.messages.create(..., tools=...)
 
-Plain typed Python functions (Google GenAI / ADK, Pydantic AI, OpenAI Agents SDK):
+Google Gemini (google-genai SDK manual loop or Gemini REST API):
+    # Pass tools.gemini() to types.GenerateContentConfig(tools=...)
+    # Execute a function call: result = tools.call(fc.name, fc.args)
+
+Plain typed Python functions (Google GenAI auto-calling / ADK, Pydantic AI, OpenAI Agents SDK):
     fns = tools.functions()
 """
 
@@ -201,7 +205,7 @@ def _parse_args(name: str, arguments: Union[Mapping[str, Any], str, None]) -> Di
 
 
 class WikiVectorsTools:
-    """Zero-dependency Wikipedia agent tools for OpenAI, Anthropic, and plain-function frameworks.
+    """Zero-dependency Wikipedia agent tools for OpenAI, Anthropic, Google Gemini, and plain-function frameworks.
 
     Covers search_wikipedia, get_wikipedia_pages, answer_wikipedia_question,
     check_wikipedia_claims, and get_wikipedia_page_facts. Pass `only=[...]` to
@@ -270,6 +274,23 @@ class WikiVectorsTools:
                 "input_schema": copy.deepcopy(self._specs[name]["parameters"]),
             }
             for name in self._names
+        ]
+
+    def gemini(self) -> List[Dict[str, Any]]:
+        """Tool schemas for Google Gemini (google-genai SDK and Gemini REST API)."""
+        if not self._names:
+            return []
+        return [
+            {
+                "functionDeclarations": [
+                    {
+                        "name": self._specs[name]["name"],
+                        "description": self._specs[name]["description"],
+                        "parametersJsonSchema": copy.deepcopy(self._specs[name]["parameters"]),
+                    }
+                    for name in self._names
+                ]
+            }
         ]
 
     def functions(self) -> List[Callable[..., Dict[str, Any]]]:
