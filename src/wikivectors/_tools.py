@@ -1,4 +1,4 @@
-"""Shared tool runners for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, and direct agent integrations."""
+"""Shared tool runners for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, and direct agent integrations."""
 
 LICENSE = "Wikipedia text, CC BY-SA 4.0: cite the url."
 MAX_LIMIT = 10

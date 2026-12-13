@@ -1,8 +1,8 @@
-"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, and Google ADK integrations.
+"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, and AWS Strands Agents integrations.
 
 Runs against a local fake HTTP server. Framework tests skip cleanly when
 langchain-core, llama-index-core, crewai, openai-agents, smolagents,
-pydantic-ai-slim, or google-adk is not installed, while shared helper tests always run.
+pydantic-ai-slim, google-adk, or strands-agents is not installed, while shared helper tests always run.
 """
 
 import asyncio
@@ -55,6 +55,12 @@ try:
     HAVE_GOOGLE_ADK = True
 except ImportError:
     HAVE_GOOGLE_ADK = False
+
+try:
+    import strands  # noqa: F401
+    HAVE_STRANDS = True
+except ImportError:
+    HAVE_STRANDS = False
 
 
 PASSAGE = {
@@ -1074,6 +1080,206 @@ class GoogleADKToolsTest(unittest.TestCase):
 
         with self.assertRaises(TypeError) as ctx:
             wikivectors_toolset(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+        single = search_wikipedia_tool(api_key="wv_live_test", base_url=self.base, limit=2)
+        out = self._invoke(single, {"query": "Ada Lovelace"})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Ada Lovelace", "limit": 2})
+        self.assertEqual(out["results"][0]["title"], "2026 FIFA World Cup")
+
+
+class StrandsToolsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = HTTPServer(("127.0.0.1", 0), ToolFake)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def setUp(self):
+        ToolFake.calls.clear()
+
+    def _invoke(self, tool_obj, args):
+        async def _go():
+            gen = tool_obj.stream({"toolUseId": "t1", "name": tool_obj.tool_name, "input": args}, {})
+            events = [ev async for ev in gen]
+            res = events[-1]["tool_result"]
+            self.assertEqual(res["status"], "success", res)
+            return json.loads(res["content"][0]["text"])
+
+        return asyncio.run(_go())
+
+    def _run_with_mock_model(self, tools, tool_name, tool_args):
+        from strands import Agent
+        from strands.models.model import Model
+
+        class _MockModel(Model):
+            def __init__(self):
+                self.calls = 0
+
+            def update_config(self, **model_config):
+                pass
+
+            def get_config(self):
+                return {"model_id": "mock-strands"}
+
+            async def structured_output(self, output_model, prompt, system_prompt=None, **kwargs):
+                raise NotImplementedError
+
+            async def stream(self, messages, tool_specs=None, system_prompt=None, **kwargs):
+                self.calls += 1
+                if self.calls == 1:
+                    yield {"messageStart": {"role": "assistant"}}
+                    yield {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "u1", "name": tool_name}}}}
+                    yield {"contentBlockDelta": {"delta": {"toolUse": {"input": json.dumps(tool_args)}}}}
+                    yield {"contentBlockStop": {}}
+                    yield {"messageStop": {"stopReason": "tool_use"}}
+                else:
+                    last = messages[-1]["content"][0]["toolResult"]["content"][0]["text"]
+                    yield {"messageStart": {"role": "assistant"}}
+                    yield {"contentBlockDelta": {"delta": {"text": f"RESULT: {last}"}}}
+                    yield {"contentBlockStop": {}}
+                    yield {"messageStop": {"stopReason": "end_turn"}}
+
+        agent = Agent(model=_MockModel(), tools=tools, callback_handler=None)
+        return str(agent("Who won?"))
+
+    @unittest.skipUnless(HAVE_STRANDS, "strands-agents not installed")
+    def test_wikivectors_tools_returns_five_tools_and_runs_each(self):
+        from strands.tools.decorator import DecoratedFunctionTool
+        from wikivectors.strands import wikivectors_tools
+
+        tools = wikivectors_tools(api_key="wv_live_test", base_url=self.base, limit=3)
+        self.assertEqual(
+            [t.tool_name for t in tools],
+            [
+                "search_wikipedia",
+                "get_wikipedia_pages",
+                "answer_wikipedia_question",
+                "check_wikipedia_claims",
+                "get_wikipedia_page_facts",
+            ],
+        )
+        for t in tools:
+            self.assertIsInstance(t, DecoratedFunctionTool)
+            spec = t.tool_spec
+            self.assertEqual(spec["name"], t.tool_name)
+            self.assertTrue(spec.get("description"))
+            schema = spec["inputSchema"]["json"]
+            self.assertIn("properties", schema)
+            for prop in schema["properties"].values():
+                self.assertTrue(prop.get("description"), f"{t.tool_name} missing parameter description")
+
+        # An actual Strands Agent accepts all 5 tools and runs them end-to-end.
+        res_text = self._run_with_mock_model(tools, "search_wikipedia", {"query": "who won"})
+        self.assertIn("2026 FIFA World Cup", res_text)
+
+        by_name = {t.tool_name: t for t in tools}
+
+        s = self._invoke(by_name["search_wikipedia"], {"query": "who won"})
+        self.assertIsInstance(s, dict)
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 3})
+        self.assertEqual(s["results"][0]["title"], "2026 FIFA World Cup")
+        self.assertEqual(s["results"][0]["permalink"], PASSAGE["permalink"])
+        self.assertIn("CC BY-SA 4.0", s["license"])
+
+        self._invoke(by_name["search_wikipedia"], {"query": "who won", "limit": 2})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 2})
+
+        p = self._invoke(by_name["get_wikipedia_pages"], {"titles": ["Ada Lovelace"]})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"titles": ["Ada Lovelace"]})
+        self.assertTrue(p["pages"][0]["found"])
+
+        a = self._invoke(by_name["answer_wikipedia_question"], {"question": "Who won?"})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Who won?"})
+        self.assertEqual(a["answer"], "Spain")
+        self.assertEqual(a["sources"][0]["revision_id"], 1)
+
+        ch = self._invoke(
+            by_name["check_wikipedia_claims"],
+            {
+                "checks": [
+                    {"name": "alive", "question": "Is Ada Lovelace alive?"},
+                    {"name": "born", "question": "Year born?", "type": "number"},
+                ],
+                "type": "yes_no",
+            },
+        )
+        self.assertEqual(
+            ToolFake.calls[-1]["body"]["checks"],
+            [
+                {"name": "alive", "question": "Is Ada Lovelace alive?", "type": "yes_no"},
+                {"name": "born", "question": "Year born?", "type": "number"},
+            ],
+        )
+        self.assertFalse(ch["checks"][0]["value"])
+        self.assertEqual(ch["checks"][1]["value"], 1815)
+
+        f = self._invoke(by_name["get_wikipedia_page_facts"], {"title": "Ada Lovelace", "as_of": "2020-06-01"})
+        self.assertEqual(ToolFake.calls[-1]["query"], {"as_of": "2020-06-01"})
+        self.assertEqual(f["infobox"]["type"], "person")
+
+    @unittest.skipUnless(HAVE_STRANDS, "strands-agents not installed")
+    def test_tool_provider_only_filter_single_builders_and_option_hint(self):
+        from strands.tools.tool_provider import ToolProvider
+        from wikivectors.strands import (
+            WikiVectorsToolProvider,
+            search_wikipedia_tool,
+            wikivectors_tool_provider,
+            wikivectors_tools,
+        )
+
+        provider = wikivectors_tool_provider(api_key="wv_live_test", base_url=self.base, limit=4)
+        self.assertIsInstance(provider, ToolProvider)
+        self.assertIsInstance(provider, WikiVectorsToolProvider)
+        loaded = asyncio.run(provider.load_tools())
+        self.assertEqual(
+            [t.tool_name for t in loaded],
+            [
+                "search_wikipedia",
+                "get_wikipedia_pages",
+                "answer_wikipedia_question",
+                "check_wikipedia_claims",
+                "get_wikipedia_page_facts",
+            ],
+        )
+
+        # Consumer lifecycle is idempotent.
+        provider.add_consumer("agent-1")
+        provider.remove_consumer("agent-1")
+        provider.remove_consumer("agent-1")
+
+        # Agent accepts the ToolProvider directly.
+        res_text = self._run_with_mock_model([provider], "answer_wikipedia_question", {"question": "Who won?"})
+        self.assertIn("Spain", res_text)
+
+        subset = wikivectors_tools(
+            api_key="wv_live_test",
+            base_url=self.base,
+            only=["answer_wikipedia_question", "search_wikipedia"],
+        )
+        self.assertEqual([t.tool_name for t in subset], ["answer_wikipedia_question", "search_wikipedia"])
+
+        sub_provider = wikivectors_tool_provider(
+            api_key="wv_live_test",
+            base_url=self.base,
+            only=["get_wikipedia_page_facts"],
+        )
+        self.assertEqual([t.tool_name for t in asyncio.run(sub_provider.load_tools())], ["get_wikipedia_page_facts"])
+
+        with self.assertRaises(ValueError) as ctx:
+            wikivectors_tools(api_key="wv_live_test", base_url=self.base, only=["nope"])
+        self.assertIn("search_wikipedia", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_tools(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_tool_provider(apiKey="wv_live_test", base_url=self.base)
         self.assertIn("Did you mean api_key=", str(ctx.exception))
 
         single = search_wikipedia_tool(api_key="wv_live_test", base_url=self.base, limit=2)
