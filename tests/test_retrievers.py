@@ -38,6 +38,7 @@ class RetrieverTest(unittest.TestCase):
         r = WikiVectorsRetriever(api_key="wv_live_test", k=2, base_url=self.base)
         docs = r.invoke("who won")
         self.assertEqual(docs[0].page_content, PASSAGE["text"])
+        self.assertEqual(docs[0].metadata["section"], "Final")
         self.assertEqual(docs[0].metadata["permalink"], PASSAGE["permalink"])
         self.assertEqual(docs[0].metadata["revision_id"], 1)
         self.assertEqual(Fake.calls[-1]["body"], {"query": "who won", "limit": 2})
@@ -49,6 +50,7 @@ class RetrieverTest(unittest.TestCase):
         nodes = r.retrieve("who won")
         self.assertEqual(nodes[0].node.text, PASSAGE["text"])
         self.assertEqual(nodes[0].score, 0.9)
+        self.assertEqual(nodes[0].node.metadata["section"], "Final")
         self.assertEqual(nodes[0].node.metadata["url"], PASSAGE["url"])
         self.assertEqual(Fake.calls[-1]["body"], {"query": "who won", "limit": 2})
 

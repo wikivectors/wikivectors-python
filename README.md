@@ -15,7 +15,7 @@ We tested each one. Full method and data in the linked guides.
 - **Finds by meaning.** Ask in plain words; exact names still come first.
 - **Ready to cite.** Every result has the link, the page version and the license line.
 - **Never stale.** Edits on Wikipedia show up within the hour.
-- **One package, many ways in.** Python client, a terminal command, and LangChain and LlamaIndex retrievers.
+- **One package, many ways in.** Python client, a terminal command, and LangChain and LlamaIndex retrievers and agent tools.
 
 **Free:** 1,000 searches a month, no card ([get a key](https://wikivectors.com/account)). Then $2 per 1,000, no subscription. [Try it in the browser](https://wikivectors.com/#try) with no key · [Docs](https://wikivectors.com/docs)
 
@@ -110,6 +110,8 @@ or `connection_error`.
 pip install "wikivectors[langchain]"
 ```
 
+Retriever:
+
 ```python
 from wikivectors.langchain import WikiVectorsRetriever
 
@@ -118,17 +120,37 @@ for doc in retriever.invoke("who won the 2026 FIFA World Cup"):
     print(doc.metadata["title"], doc.metadata["permalink"])
 ```
 
+Agent tools (`search_wikipedia`, `get_wikipedia_pages`, `answer_wikipedia_question`, `check_wikipedia_claims`, `get_wikipedia_page_facts`):
+
+```python
+from wikivectors.langchain import wikivectors_tools
+
+tools = wikivectors_tools(limit=3)  # pass to bind_tools(...) or a LangGraph agent
+# Or pick a subset: wikivectors_tools(only=["search_wikipedia", "answer_wikipedia_question"])
+```
+
 ## LlamaIndex
 
 ```bash
 pip install "wikivectors[llamaindex]"
 ```
 
+Retriever:
+
 ```python
 from wikivectors.llamaindex import WikiVectorsRetriever
 
 for n in WikiVectorsRetriever(k=3).retrieve("who won the 2026 FIFA World Cup"):
     print(n.node.metadata["title"], n.node.metadata["permalink"])
+```
+
+Agent tools (replaces `WikipediaToolSpec`, with cited paragraphs, answers, batch checks and infobox facts):
+
+```python
+from wikivectors.llamaindex import WikiVectorsToolSpec
+
+tools = WikiVectorsToolSpec(limit=3).to_tool_list()
+# Or a subset: WikiVectorsToolSpec().to_tool_list(spec_functions=["search_wikipedia", "answer_wikipedia_question"])
 ```
 
 ## License

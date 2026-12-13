@@ -1,0 +1,342 @@
+"""Tests for LangChain BaseTools and LlamaIndex WikiVectorsToolSpec.
+
+Runs against a local fake HTTP server. Framework tests skip cleanly when
+langchain-core or llama-index-core is not installed, while shared helper
+tests always run.
+"""
+
+import json
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlparse
+
+from wikivectors import WikiVectors
+
+try:
+    import langchain_core  # noqa: F401
+    HAVE_LC = True
+except ImportError:
+    HAVE_LC = False
+
+try:
+    import llama_index.core  # noqa: F401
+    HAVE_LI = True
+except ImportError:
+    HAVE_LI = False
+
+
+PASSAGE = {
+    "passage_id": 7,
+    "title": "2026 FIFA World Cup",
+    "section": "Final",
+    "text": "Spain won the final.",
+    "url": "https://en.wikipedia.org/wiki/2026_FIFA_World_Cup",
+    "permalink": "https://en.wikipedia.org/w/index.php?oldid=1",
+    "revision_id": 1,
+    "attribution": "Wikipedia, CC BY-SA 4.0",
+    "score": 0.9,
+}
+
+
+class ToolFake(BaseHTTPRequestHandler):
+    calls = []
+
+    def log_message(self, *a):
+        pass
+
+    def _reply(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _record(self, body=None):
+        u = urlparse(self.path)
+        ToolFake.calls.append({
+            "method": self.command,
+            "path": u.path,
+            "query": {k: v[0] for k, v in parse_qs(u.query).items()},
+            "body": body,
+        })
+        return u.path
+
+    def do_GET(self):
+        path = self._record()
+        if path.endswith("/facts"):
+            self._reply(200, {
+                "found": True,
+                "title": "Ada Lovelace",
+                "description": "English mathematician",
+                "status": "ok",
+                "url": "https://en.wikipedia.org/wiki/Ada_Lovelace",
+                "permalink": "https://en.wikipedia.org/w/index.php?oldid=99",
+                "revision_id": 99,
+                "revised_at": "2026-12-01T00:00:00Z",
+                "infobox": {
+                    "type": "person",
+                    "name": "Ada Lovelace",
+                    "facts": [
+                        {"section": "", "label": "Born", "value": "10 December 1815", "date": "1815-12-10"},
+                    ],
+                },
+            })
+        else:
+            self._reply(404, {"error": {"code": "not_found", "message": "no", "request_id": "r1"}})
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", 0))
+        body = json.loads(self.rfile.read(n) or b"{}")
+        path = self._record(body)
+        if path == "/v1/search":
+            self._reply(200, {"results": [PASSAGE]})
+        elif path == "/v1/pages":
+            self._reply(200, {
+                "pages": [
+                    {
+                        "query": t,
+                        "found": t != "Missing Page",
+                        "title": t if t != "Missing Page" else "",
+                        "description": "Short desc" if t != "Missing Page" else "",
+                        "text": "Opening text." if t != "Missing Page" else "",
+                        "url": "https://en.wikipedia.org/wiki/Ada_Lovelace" if t != "Missing Page" else "",
+                        "permalink": "https://en.wikipedia.org/w/index.php?oldid=99" if t != "Missing Page" else "",
+                        "revision_id": 99 if t != "Missing Page" else 0,
+                        "reason": "No page named Missing Page." if t == "Missing Page" else "",
+                    }
+                    for t in body["titles"]
+                ]
+            })
+        elif path == "/v1/answer" and "checks" in body:
+            self._reply(200, {
+                "answered": len(body["checks"]),
+                "checks": [
+                    {
+                        "name": c.get("name", f"check_{i + 1}"),
+                        "question": c["question"],
+                        "type": c.get("type", "text"),
+                        "answered": True,
+                        "value": False if "alive" in c["question"].lower() else 1815,
+                        "answer": "No" if "alive" in c["question"].lower() else "1815",
+                        "detail": "Died in 1852 [1]." if "alive" in c["question"].lower() else "Born 1815 [1].",
+                        "no_answer_reason": None,
+                        "sources": [dict(PASSAGE, ref=1)],
+                    }
+                    for i, c in enumerate(body["checks"])
+                ],
+                "searches_charged": 5 * len(body["checks"]),
+                "mode": "hybrid",
+                "index_synced_at": None,
+                "request_id": "r3",
+            })
+        elif path == "/v1/answer":
+            if "unknown" in body["query"]:
+                self._reply(200, {"answered": False, "answer": None, "sources": []})
+            else:
+                self._reply(200, {"answered": True, "answer": "Spain", "detail": "Spain won [1].", "sources": [PASSAGE]})
+        else:
+            self._reply(404, {"error": {"code": "not_found", "message": "no", "request_id": "r1"}})
+
+
+class SharedToolsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = HTTPServer(("127.0.0.1", 0), ToolFake)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def setUp(self):
+        ToolFake.calls.clear()
+        self.wv = WikiVectors(api_key="wv_live_test", base_url=self.base)
+
+    def test_shared_runners_keep_falsy_values_and_clamp_limits(self):
+        from wikivectors._tools import run_answer, run_checks, run_facts, run_pages, run_search
+
+        s = run_search(self.wv, "who won", limit=50)
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 10})
+        self.assertEqual(s["results"][0]["section"], "Final")
+        self.assertIn("CC BY-SA 4.0", s["license"])
+
+        p = run_pages(self.wv, ["Ada Lovelace", "Missing Page"])
+        self.assertTrue(p["pages"][0]["found"])
+        self.assertFalse(p["pages"][1]["found"])
+        self.assertEqual(p["pages"][1]["reason"], "No page named Missing Page.")
+
+        a = run_answer(self.wv, "unknown thing")
+        self.assertFalse(a["answered"])
+        self.assertIsNone(a["answer"])
+
+        ch = run_checks(self.wv, [{"name": "alive", "question": "Is Ada Lovelace alive?", "type": "yes_no"}])
+        self.assertFalse(ch["checks"][0]["value"])
+        self.assertTrue(ch["checks"][0]["answered"])
+        self.assertEqual(ch["checks"][0]["sources"][0]["ref"], 1)
+
+        f = run_facts(self.wv, "Ada Lovelace", as_of="2020-06-01")
+        self.assertEqual(ToolFake.calls[-1]["query"], {"as_of": "2020-06-01"})
+        self.assertEqual(f["infobox"]["facts"][0]["label"], "Born")
+
+
+class LangChainToolsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = HTTPServer(("127.0.0.1", 0), ToolFake)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def setUp(self):
+        ToolFake.calls.clear()
+
+    @unittest.skipUnless(HAVE_LC, "langchain-core not installed")
+    def test_wikivectors_tools_returns_five_basetools_and_runs_each(self):
+        from langchain_core.tools import BaseTool
+        from wikivectors.langchain import wikivectors_tools
+
+        tools = wikivectors_tools(api_key="wv_live_test", base_url=self.base, limit=3)
+        self.assertEqual(
+            [t.name for t in tools],
+            [
+                "search_wikipedia",
+                "get_wikipedia_pages",
+                "answer_wikipedia_question",
+                "check_wikipedia_claims",
+                "get_wikipedia_page_facts",
+            ],
+        )
+        for t in tools:
+            self.assertIsInstance(t, BaseTool)
+            self.assertTrue(t.description)
+            schema = t.args_schema.model_json_schema()
+            self.assertIn("properties", schema)
+
+        by_name = {t.name: t for t in tools}
+
+        s = by_name["search_wikipedia"].invoke({"query": "who won"})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 3})
+        self.assertEqual(s["results"][0]["title"], "2026 FIFA World Cup")
+        self.assertEqual(s["results"][0]["permalink"], PASSAGE["permalink"])
+
+        p = by_name["get_wikipedia_pages"].invoke({"titles": ["Ada Lovelace"]})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"titles": ["Ada Lovelace"]})
+        self.assertTrue(p["pages"][0]["found"])
+
+        a = by_name["answer_wikipedia_question"].invoke({"question": "Who won?"})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Who won?"})
+        self.assertEqual(a["answer"], "Spain")
+        self.assertEqual(a["sources"][0]["revision_id"], 1)
+
+        ch = by_name["check_wikipedia_claims"].invoke({
+            "checks": [
+                {"name": "alive", "question": "Is Ada Lovelace alive?", "type": "yes_no"},
+                {"name": "born", "question": "Year born?", "type": "number"},
+            ],
+        })
+        self.assertEqual(len(ToolFake.calls[-1]["body"]["checks"]), 2)
+        self.assertFalse(ch["checks"][0]["value"])
+        self.assertEqual(ch["checks"][1]["value"], 1815)
+
+        f = by_name["get_wikipedia_page_facts"].invoke({"title": "Ada Lovelace", "as_of": "2020-06-01"})
+        self.assertEqual(ToolFake.calls[-1]["query"], {"as_of": "2020-06-01"})
+        self.assertEqual(f["infobox"]["type"], "person")
+
+    @unittest.skipUnless(HAVE_LC, "langchain-core not installed")
+    def test_only_filter_and_unknown_tool_error(self):
+        from wikivectors.langchain import wikivectors_tools
+
+        subset = wikivectors_tools(api_key="wv_live_test", base_url=self.base, only=["answer_wikipedia_question", "search_wikipedia"])
+        self.assertEqual([t.name for t in subset], ["answer_wikipedia_question", "search_wikipedia"])
+
+        with self.assertRaises(ValueError) as ctx:
+            wikivectors_tools(api_key="wv_live_test", base_url=self.base, only=["nope"])
+        self.assertIn("search_wikipedia", str(ctx.exception))
+
+    @unittest.skipUnless(HAVE_LC, "langchain-core not installed")
+    def test_option_hint_on_factory(self):
+        from wikivectors.langchain import wikivectors_tools
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_tools(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+
+class LlamaIndexToolSpecTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = HTTPServer(("127.0.0.1", 0), ToolFake)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def setUp(self):
+        ToolFake.calls.clear()
+
+    @unittest.skipUnless(HAVE_LI, "llama-index-core not installed")
+    def test_tool_spec_builds_function_tools_and_runs_each(self):
+        from llama_index.core.tools import FunctionTool
+        from wikivectors.llamaindex import WikiVectorsToolSpec
+
+        spec = WikiVectorsToolSpec(api_key="wv_live_test", base_url=self.base, limit=3)
+        tools = spec.to_tool_list()
+        self.assertEqual(
+            [t.metadata.name for t in tools],
+            [
+                "search_wikipedia",
+                "get_wikipedia_pages",
+                "answer_wikipedia_question",
+                "check_wikipedia_claims",
+                "get_wikipedia_page_facts",
+            ],
+        )
+        for t in tools:
+            self.assertIsInstance(t, FunctionTool)
+            self.assertTrue(t.metadata.description)
+            self.assertIsNotNone(t.metadata.fn_schema)
+
+        by_name = {t.metadata.name: t for t in tools}
+
+        s = by_name["search_wikipedia"].call(query="who won").raw_output
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 3})
+        self.assertEqual(s["results"][0]["title"], "2026 FIFA World Cup")
+
+        p = by_name["get_wikipedia_pages"].call(titles=["Ada Lovelace"]).raw_output
+        self.assertTrue(p["pages"][0]["found"])
+
+        a = by_name["answer_wikipedia_question"].call(question="Who won?").raw_output
+        self.assertEqual(a["answer"], "Spain")
+
+        ch = by_name["check_wikipedia_claims"].call(
+            checks=[{"name": "alive", "question": "Is Ada Lovelace alive?", "type": "yes_no"}],
+        ).raw_output
+        self.assertFalse(ch["checks"][0]["value"])
+
+        f = by_name["get_wikipedia_page_facts"].call(title="Ada Lovelace", as_of="2020-06-01").raw_output
+        self.assertEqual(ToolFake.calls[-1]["query"], {"as_of": "2020-06-01"})
+        self.assertEqual(f["infobox"]["facts"][0]["value"], "10 December 1815")
+
+    @unittest.skipUnless(HAVE_LI, "llama-index-core not installed")
+    def test_tool_spec_subset_and_option_hint(self):
+        from wikivectors.llamaindex import WikiVectorsToolSpec
+
+        spec = WikiVectorsToolSpec(api_key="wv_live_test", base_url=self.base)
+        tools = spec.to_tool_list(spec_functions=["search_wikipedia", "answer_wikipedia_question"])
+        self.assertEqual([t.metadata.name for t in tools], ["search_wikipedia", "answer_wikipedia_question"])
+
+        with self.assertRaises(TypeError) as ctx:
+            WikiVectorsToolSpec(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "wikivectors"
 dynamic = ["version"]
-description = "Fresh English Wikipedia for AI apps: search, answers, pages, facts and a change feed. A `wikivectors` command (works with no key), plus LangChain and LlamaIndex retrievers."
+description = "Fresh English Wikipedia for AI apps: search, answers, pages, facts and a change feed. A `wikivectors` command (works with no key), plus LangChain and LlamaIndex retrievers and agent tools."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"

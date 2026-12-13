@@ -14,6 +14,7 @@ from wikivectors import WikiVectors, WikiVectorsError
 PASSAGE = {
     "passage_id": 7,
     "title": "2026 FIFA World Cup",
+    "section": "Final",
     "text": "Spain won the final.",
     "url": "https://en.wikipedia.org/wiki/2026_FIFA_World_Cup",
     "permalink": "https://en.wikipedia.org/w/index.php?oldid=1",
