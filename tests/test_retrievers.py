@@ -1,5 +1,6 @@
-"""LangChain and LlamaIndex retrievers, against the same fake API. Skipped when the framework isn't installed."""
+"""LangChain, LlamaIndex, and Haystack retrievers, against the same fake API. Skipped when the framework isn't installed."""
 
+import asyncio
 import threading
 import unittest
 from http.server import HTTPServer
@@ -16,6 +17,11 @@ try:
     HAVE_LI = True
 except ImportError:
     HAVE_LI = False
+try:
+    import haystack  # noqa: F401
+    HAVE_HAYSTACK = True
+except ImportError:
+    HAVE_HAYSTACK = False
 
 
 class RetrieverTest(unittest.TestCase):
@@ -80,6 +86,72 @@ class RetrieverTest(unittest.TestCase):
         for name in self.GUESSES:
             self._says_k(WikiVectorsRetriever, name)
         WikiVectorsRetriever(api_key="wv_live_test", base_url=self.base, verbose=True)
+
+    @unittest.skipUnless(HAVE_HAYSTACK, "haystack-ai not installed")
+    def test_haystack_retriever_pipeline_and_serialization(self):
+        from haystack import Document, Pipeline
+        from haystack.utils import Secret
+        from wikivectors.haystack import WikiVectorsRetriever
+
+        r = WikiVectorsRetriever(api_key="wv_live_test", top_k=2, base_url=self.base)
+        out = r.run(query="who won")
+        docs = out["documents"]
+        self.assertEqual(len(docs), 1)
+        self.assertIsInstance(docs[0], Document)
+        self.assertEqual(docs[0].id, str(PASSAGE["passage_id"]))
+        self.assertEqual(docs[0].content, PASSAGE["text"])
+        self.assertEqual(docs[0].score, 0.9)
+        self.assertEqual(docs[0].meta["section"], "Final")
+        self.assertEqual(docs[0].meta["permalink"], PASSAGE["permalink"])
+        self.assertEqual(docs[0].meta["revision_id"], 1)
+        self.assertEqual(Fake.calls[-1]["body"], {"query": "who won", "limit": 2})
+
+        r.run(query="who won", top_k=4, max_age_days=30, min_match=0.6)
+        self.assertEqual(
+            Fake.calls[-1]["body"],
+            {"query": "who won", "limit": 4, "max_age_days": 30, "min_match": 0.6},
+        )
+
+        # Works inside a real Haystack Pipeline (sync and async).
+        pipe = Pipeline()
+        pipe.add_component("retriever", r)
+        p_out = pipe.run({"retriever": {"query": "who won"}})
+        self.assertEqual(p_out["retriever"]["documents"][0].content, PASSAGE["text"])
+        if hasattr(pipe, "run_async"):
+            pa_out = asyncio.run(pipe.run_async({"retriever": {"query": "who won", "top_k": 3}}))
+            self.assertEqual(pa_out["retriever"]["documents"][0].content, PASSAGE["text"])
+            self.assertEqual(Fake.calls[-1]["body"], {"query": "who won", "limit": 3})
+
+        # Secret.from_env_var round-trips cleanly via to_dict / from_dict.
+        env_r = WikiVectorsRetriever(
+            api_key=Secret.from_env_var("WIKIVECTORS_KEY"),
+            top_k=3,
+            base_url=self.base,
+            max_age_days=14,
+            min_match=0.65,
+        )
+        restored = WikiVectorsRetriever.from_dict(env_r.to_dict())
+        self.assertEqual(restored.top_k, 3)
+        self.assertEqual(restored.base_url, self.base)
+        self.assertEqual(restored.max_age_days, 14)
+        self.assertEqual(restored.min_match, 0.65)
+
+        # Raw token string is wrapped in Secret.from_token so to_dict() refuses to leak it.
+        with self.assertRaises(ValueError):
+            r.to_dict()
+
+    @unittest.skipUnless(HAVE_HAYSTACK, "haystack-ai not installed")
+    def test_haystack_option_hints(self):
+        from wikivectors.haystack import WikiVectorsRetriever
+
+        for name in ("k", "limit", "top_k_results", "similarity_top_k", "max_results"):
+            with self.assertRaises(TypeError) as ctx:
+                WikiVectorsRetriever(api_key="wv_live_test", base_url=self.base, **{name: 10})
+            self.assertIn("top_k=", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            WikiVectorsRetriever(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
 
 
 if __name__ == "__main__":

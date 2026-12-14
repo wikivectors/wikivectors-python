@@ -1,8 +1,8 @@
-"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, Microsoft Agent Framework, and AutoGen integrations.
+"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, Microsoft Agent Framework, AutoGen, and Haystack integrations.
 
 Runs against a local fake HTTP server. Framework tests skip cleanly when
 langchain-core, llama-index-core, crewai, openai-agents, smolagents,
-pydantic-ai-slim, google-adk, strands-agents, agno, agent-framework-core, or autogen-core is not installed, while shared helper tests always run.
+pydantic-ai-slim, google-adk, strands-agents, agno, agent-framework-core, autogen-core, or haystack-ai is not installed, while shared helper tests always run.
 """
 
 import asyncio
@@ -85,6 +85,12 @@ try:
     HAVE_AUTOGEN_AGENTCHAT = True
 except ImportError:
     HAVE_AUTOGEN_AGENTCHAT = False
+
+try:
+    import haystack  # noqa: F401
+    HAVE_HAYSTACK = True
+except ImportError:
+    HAVE_HAYSTACK = False
 
 
 PASSAGE = {
@@ -2031,6 +2037,229 @@ class AutoGenTests(unittest.TestCase):
         wb_text, wb_seen = self._run_with_mock_client("answer_wikipedia_question", {"question": "Who won?"}, workbench=wb)
         self.assertEqual(wb_seen, expected)
         self.assertIn("Spain", wb_text)
+
+
+class HaystackToolsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = HTTPServer(("127.0.0.1", 0), ToolFake)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def setUp(self):
+        ToolFake.calls.clear()
+
+    def _run_with_mock_generator(self, tool_name, tool_args, tools, run_async=False):
+        from haystack.components.agents import Agent
+        from haystack.dataclasses import ChatMessage, ToolCall
+
+        class _MockChatGenerator:
+            def __init__(self):
+                self._turn = 0
+                self.seen_tool_names = []
+
+            def run(self, messages, tools=None, **kwargs):
+                self._turn += 1
+                if self._turn == 1:
+                    self.seen_tool_names = [t.name for t in (tools or [])]
+                    return {
+                        "replies": [
+                            ChatMessage.from_assistant(
+                                tool_calls=[ToolCall(tool_name=tool_name, arguments=tool_args, id="call_1")]
+                            )
+                        ]
+                    }
+                tool_text = ""
+                for m in reversed(messages):
+                    results = getattr(m, "tool_call_results", None)
+                    if results:
+                        tool_text = results[-1].result
+                        break
+                return {"replies": [ChatMessage.from_assistant(f"RESULT: {tool_text}")]}
+
+            async def run_async(self, messages, tools=None, **kwargs):
+                return self.run(messages, tools=tools, **kwargs)
+
+        gen = _MockChatGenerator()
+        agent = Agent(
+            chat_generator=gen,
+            tools=tools,
+            system_prompt="Verify facts using Wikipedia tools.",
+        )
+        msg = [ChatMessage.from_user("Who won?")]
+        if run_async:
+            res = asyncio.run(agent.run_async(messages=msg))
+        else:
+            res = agent.run(messages=msg)
+        return res["last_message"].text, gen.seen_tool_names
+
+    @unittest.skipUnless(HAVE_HAYSTACK, "haystack-ai not installed")
+    def test_wikivectors_tools_returns_five_haystack_tools_and_runs_each(self):
+        from haystack.tools import Tool
+        from wikivectors.haystack import wikivectors_tools
+
+        tools = wikivectors_tools(api_key="wv_live_test", base_url=self.base, limit=3)
+        expected = [
+            "search_wikipedia",
+            "get_wikipedia_pages",
+            "answer_wikipedia_question",
+            "check_wikipedia_claims",
+            "get_wikipedia_page_facts",
+        ]
+        self.assertEqual([t.name for t in tools], expected)
+        for t in tools:
+            self.assertIsInstance(t, Tool)
+            self.assertTrue(t.description)
+            spec = t.tool_spec
+            self.assertEqual(spec["name"], t.name)
+            self.assertTrue(spec.get("description"))
+            props = spec["parameters"]["properties"]
+            self.assertTrue(props)
+            for pname, prop in props.items():
+                self.assertTrue(prop.get("description"), f"{t.name}.{pname} missing parameter description")
+
+        by_name = {t.name: t for t in tools}
+
+        s = by_name["search_wikipedia"].invoke(query="who won")
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 3})
+        self.assertEqual(s["results"][0]["title"], "2026 FIFA World Cup")
+        self.assertEqual(s["results"][0]["permalink"], PASSAGE["permalink"])
+        self.assertIn("CC BY-SA 4.0", s["license"])
+
+        if hasattr(by_name["search_wikipedia"], "invoke_async"):
+            s_async = asyncio.run(by_name["search_wikipedia"].invoke_async(query="who won", limit=2))
+            self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 2})
+            self.assertEqual(s_async["results"][0]["title"], "2026 FIFA World Cup")
+        else:
+            by_name["search_wikipedia"].invoke(query="who won", limit=2)
+            self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 2})
+
+        p = by_name["get_wikipedia_pages"].invoke(titles=["Ada Lovelace"])
+        self.assertEqual(ToolFake.calls[-1]["body"], {"titles": ["Ada Lovelace"]})
+        self.assertTrue(p["pages"][0]["found"])
+
+        a = by_name["answer_wikipedia_question"].invoke(question="Who won?")
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Who won?"})
+        self.assertEqual(a["answer"], "Spain")
+        self.assertEqual(a["sources"][0]["revision_id"], 1)
+
+        ch = by_name["check_wikipedia_claims"].invoke(
+            checks=[
+                {"name": "alive", "question": "Is Ada Lovelace alive?"},
+                {"name": "born", "question": "Year born?", "type": "number"},
+            ],
+            type="yes_no",
+        )
+        self.assertEqual(
+            ToolFake.calls[-1]["body"]["checks"],
+            [
+                {"name": "alive", "question": "Is Ada Lovelace alive?", "type": "yes_no"},
+                {"name": "born", "question": "Year born?", "type": "number"},
+            ],
+        )
+        self.assertFalse(ch["checks"][0]["value"])
+        self.assertEqual(ch["checks"][1]["value"], 1815)
+
+        f = by_name["get_wikipedia_page_facts"].invoke(title="Ada Lovelace", as_of="2020-06-01")
+        self.assertEqual(ToolFake.calls[-1]["query"], {"as_of": "2020-06-01"})
+        self.assertEqual(f["infobox"]["type"], "person")
+
+    @unittest.skipUnless(HAVE_HAYSTACK, "haystack-ai not installed")
+    def test_toolset_only_filter_secret_single_builders_and_option_hint(self):
+        from haystack.tools import Toolset
+        from haystack.utils import Secret
+        from wikivectors.haystack import (
+            answer_wikipedia_question_tool,
+            check_wikipedia_claims_tool,
+            get_wikipedia_page_facts_tool,
+            get_wikipedia_pages_tool,
+            search_wikipedia_tool,
+            wikivectors_tools,
+            wikivectors_toolset,
+        )
+
+        ts = wikivectors_toolset(api_key=Secret.from_token("wv_live_test"), base_url=self.base, limit=4)
+        self.assertIsInstance(ts, Toolset)
+        self.assertEqual(
+            [t.name for t in ts.tools],
+            [
+                "search_wikipedia",
+                "get_wikipedia_pages",
+                "answer_wikipedia_question",
+                "check_wikipedia_claims",
+                "get_wikipedia_page_facts",
+            ],
+        )
+        out = ts.tools[0].invoke(query="who won")
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 4})
+        self.assertEqual(out["results"][0]["title"], "2026 FIFA World Cup")
+
+        subset = wikivectors_tools(
+            api_key="wv_live_test",
+            base_url=self.base,
+            only=["answer_wikipedia_question", "search_wikipedia"],
+        )
+        self.assertEqual([t.name for t in subset], ["answer_wikipedia_question", "search_wikipedia"])
+
+        sub_ts = wikivectors_toolset(
+            api_key="wv_live_test",
+            base_url=self.base,
+            only=["get_wikipedia_page_facts"],
+        )
+        self.assertEqual([t.name for t in sub_ts.tools], ["get_wikipedia_page_facts"])
+
+        with self.assertRaises(ValueError) as ctx:
+            wikivectors_tools(api_key="wv_live_test", base_url=self.base, only=["nope"])
+        self.assertIn("search_wikipedia", str(ctx.exception))
+
+        with self.assertRaises(ValueError) as ctx:
+            wikivectors_toolset(api_key="wv_live_test", base_url=self.base, only=["nope"])
+        self.assertIn("search_wikipedia", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_tools(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_toolset(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+        single = search_wikipedia_tool(api_key="wv_live_test", base_url=self.base, limit=2)
+        s_out = single.invoke(query="Ada Lovelace")
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Ada Lovelace", "limit": 2})
+        self.assertEqual(s_out["results"][0]["title"], "2026 FIFA World Cup")
+
+        self.assertEqual(get_wikipedia_pages_tool(api_key="wv_live_test", base_url=self.base).name, "get_wikipedia_pages")
+        self.assertEqual(answer_wikipedia_question_tool(api_key="wv_live_test", base_url=self.base).name, "answer_wikipedia_question")
+        self.assertEqual(check_wikipedia_claims_tool(api_key="wv_live_test", base_url=self.base).name, "check_wikipedia_claims")
+        self.assertEqual(get_wikipedia_page_facts_tool(api_key="wv_live_test", base_url=self.base).name, "get_wikipedia_page_facts")
+
+    @unittest.skipUnless(HAVE_HAYSTACK, "haystack-ai not installed")
+    def test_haystack_agent_runs_tools_and_toolset_end_to_end(self):
+        from wikivectors.haystack import wikivectors_tools, wikivectors_toolset
+
+        expected = [
+            "search_wikipedia",
+            "get_wikipedia_pages",
+            "answer_wikipedia_question",
+            "check_wikipedia_claims",
+            "get_wikipedia_page_facts",
+        ]
+        tools = wikivectors_tools(api_key="wv_live_test", base_url=self.base, limit=3)
+        res_text, seen = self._run_with_mock_generator("search_wikipedia", {"query": "who won"}, tools=tools)
+        self.assertEqual(seen, expected)
+        self.assertIn("2026 FIFA World Cup", res_text)
+
+        ts = wikivectors_toolset(api_key="wv_live_test", base_url=self.base, limit=3)
+        ts_text, ts_seen = self._run_with_mock_generator(
+            "answer_wikipedia_question", {"question": "Who won?"}, tools=ts, run_async=True
+        )
+        self.assertEqual(ts_seen, expected)
+        self.assertIn("Spain", ts_text)
 
 
 if __name__ == "__main__":
