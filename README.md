@@ -15,7 +15,7 @@ We tested each one. Full method and data in the linked guides.
 - **Finds by meaning.** Ask in plain words; exact names still come first.
 - **Ready to cite.** Every result has the link, the page version and the license line.
 - **Never stale.** Edits on Wikipedia show up within the hour.
-- **One package, many ways in.** Python client, a terminal command, zero-dependency tools for OpenAI / Anthropic / Gemini, and native integrations for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, Microsoft Agent Framework, AutoGen, and Haystack.
+- **One package, many ways in.** Python client, a terminal command, zero-dependency tools for OpenAI / Anthropic / Gemini, and native integrations for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, Microsoft Agent Framework, AutoGen, Haystack, DSPy, LiveKit Agents, and Pipecat.
 
 **Free:** 1,000 searches a month, no card ([get a key](https://wikivectors.com/account)). Then $2 per 1,000, no subscription. [Try it in the browser](https://wikivectors.com/#try) with no key · [Docs](https://wikivectors.com/docs)
 
@@ -488,6 +488,36 @@ asyncio.run(main())
 ```
 
 Or pass `tools=[wikivectors_toolset(limit=3)]` (a `livekit.agents.llm.Toolset`) to `Agent(...)` or `AgentSession(...)`, or use single-tool builders like `search_wikipedia_tool(limit=3)`.
+
+## Pipecat
+
+```bash
+pip install "wikivectors[pipecat]"
+```
+
+Native async Pipecat `FunctionSchema` objects (with attached handlers that auto-register on Pipecat 1.14+), `ToolsSchema` (`wikivectors_tools_schema()`), and explicit `register_wikivectors_tools(llm)` for voice and multimodal pipelines (`search_wikipedia`, `get_wikipedia_pages`, `answer_wikipedia_question`, `check_wikipedia_claims`, `get_wikipedia_page_facts`):
+
+```python
+from pipecat.processors.aggregators.llm_context import LLMContext
+from wikivectors.pipecat import wikivectors_tools
+
+# Pipecat 1.14+: handlers auto-register from FunctionSchema(handler=...).
+context = LLMContext(
+    messages=[{"role": "system", "content": "Verify facts using your Wikipedia tools and cite the permalink."}],
+    tools=wikivectors_tools(limit=3),  # reads WIKIVECTORS_KEY; optional only=[...]
+)
+```
+
+Or register explicitly on any Pipecat version (with optional `cancel_on_interruption` / `timeout_secs`):
+
+```python
+from wikivectors.pipecat import register_wikivectors_tools
+
+tools = register_wikivectors_tools(llm, limit=3)
+context = LLMContext(messages=[...], tools=tools)
+```
+
+Or use `wikivectors_tools_schema(limit=3)` (a `ToolsSchema`) or single-tool builders like `search_wikipedia_tool(limit=3)`.
 
 ## License
 

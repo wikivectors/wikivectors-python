@@ -1,8 +1,8 @@
-"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, Microsoft Agent Framework, AutoGen, Haystack, DSPy, and LiveKit Agents integrations.
+"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, Microsoft Agent Framework, AutoGen, Haystack, DSPy, LiveKit Agents, and Pipecat integrations.
 
 Runs against a local fake HTTP server. Framework tests skip cleanly when
 langchain-core, llama-index-core, crewai, openai-agents, smolagents,
-pydantic-ai-slim, google-adk, strands-agents, agno, agent-framework-core, autogen-core, haystack-ai, dspy, or livekit-agents is not installed, while shared helper tests always run.
+pydantic-ai-slim, google-adk, strands-agents, agno, agent-framework-core, autogen-core, haystack-ai, dspy, livekit-agents, or pipecat-ai is not installed, while shared helper tests always run.
 """
 
 import asyncio
@@ -103,6 +103,12 @@ try:
     HAVE_LIVEKIT = True
 except ImportError:
     HAVE_LIVEKIT = False
+
+try:
+    import pipecat  # noqa: F401
+    HAVE_PIPECAT = True
+except ImportError:
+    HAVE_PIPECAT = False
 
 
 PASSAGE = {
@@ -2680,6 +2686,326 @@ class LiveKitToolsTest(unittest.TestCase):
         self.assertEqual(seen_ts, expected)
         self.assertEqual(json.loads(raw_ts_out)["answer"], "Spain")
         self.assertIn("Spain", reply_ts)
+
+
+class PipecatToolsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = HTTPServer(("127.0.0.1", 0), ToolFake)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def setUp(self):
+        ToolFake.calls.clear()
+
+    def _invoke(self, schema, arguments):
+        from types import SimpleNamespace
+
+        got = {}
+
+        async def _cb(result, *, properties=None):
+            got["result"] = result
+            got["properties"] = properties
+
+        params = SimpleNamespace(
+            function_name=schema.name,
+            tool_call_id="call_1",
+            arguments=arguments,
+            llm=None,
+            pipeline_worker=None,
+            context=None,
+            result_callback=_cb,
+        )
+        asyncio.run(schema.handler(params))
+        return got["result"]
+
+    @unittest.skipUnless(HAVE_PIPECAT, "pipecat-ai not installed")
+    def test_wikivectors_tools_returns_five_pipecat_schemas_and_runs_each(self):
+        import warnings
+        from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
+        from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
+        from pipecat.adapters.llm.services.open_ai_adapter import OpenAILLMAdapter
+        from wikivectors.pipecat import wikivectors_tools
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", DeprecationWarning)
+            tools = wikivectors_tools(api_key="wv_live_test", base_url=self.base, limit=3)
+        pipecat_deprecations = [w for w in caught if "pipecat.adapters.schemas" in str(w.message)]
+        self.assertEqual(pipecat_deprecations, [])
+
+        expected = [
+            "search_wikipedia",
+            "get_wikipedia_pages",
+            "answer_wikipedia_question",
+            "check_wikipedia_claims",
+            "get_wikipedia_page_facts",
+        ]
+        self.assertEqual([t.name for t in tools], expected)
+        for t in tools:
+            self.assertIsInstance(t, FunctionSchema)
+            self.assertTrue(t.description)
+            self.assertIsNotNone(t.handler)
+            self.assertTrue(t.properties)
+            for pname, pschema in t.properties.items():
+                self.assertTrue(pschema.get("description"), f"{t.name}.{pname} missing description")
+
+        converted = OpenAILLMAdapter().from_standard_tools(ToolsSchema(standard_tools=tools))
+        self.assertEqual([c["function"]["name"] for c in converted], expected)
+
+        by_name = {t.name: t for t in tools}
+
+        s = self._invoke(by_name["search_wikipedia"], {"query": "who won"})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 3})
+        self.assertEqual(s["results"][0]["title"], "2026 FIFA World Cup")
+        self.assertEqual(s["results"][0]["permalink"], PASSAGE["permalink"])
+        self.assertIn("CC BY-SA 4.0", s["license"])
+
+        self._invoke(by_name["search_wikipedia"], {"query": "who won", "limit": 2})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 2})
+
+        p = self._invoke(by_name["get_wikipedia_pages"], {"titles": ["Ada Lovelace"]})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"titles": ["Ada Lovelace"]})
+        self.assertTrue(p["pages"][0]["found"])
+
+        a = self._invoke(by_name["answer_wikipedia_question"], {"question": "Who won?"})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Who won?"})
+        self.assertEqual(a["answer"], "Spain")
+        self.assertEqual(a["sources"][0]["revision_id"], 1)
+
+        ch = self._invoke(
+            by_name["check_wikipedia_claims"],
+            {
+                "checks": [
+                    {"name": "alive", "question": "Is Ada Lovelace alive?"},
+                    {"name": "born", "question": "Year born?", "type": "number"},
+                ],
+                "type": "yes_no",
+            },
+        )
+        self.assertEqual(
+            ToolFake.calls[-1]["body"]["checks"],
+            [
+                {"name": "alive", "question": "Is Ada Lovelace alive?", "type": "yes_no"},
+                {"name": "born", "question": "Year born?", "type": "number"},
+            ],
+        )
+        self.assertFalse(ch["checks"][0]["value"])
+        self.assertEqual(ch["checks"][1]["value"], 1815)
+
+        f = self._invoke(by_name["get_wikipedia_page_facts"], {"title": "Ada Lovelace", "as_of": "2020-06-01"})
+        self.assertEqual(ToolFake.calls[-1]["query"], {"as_of": "2020-06-01"})
+        self.assertEqual(f["infobox"]["type"], "person")
+
+    @unittest.skipUnless(HAVE_PIPECAT, "pipecat-ai not installed")
+    def test_tools_schema_register_only_filter_single_builders_and_error_handling(self):
+        from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
+        from wikivectors.pipecat import (
+            answer_wikipedia_question_tool,
+            check_wikipedia_claims_tool,
+            get_wikipedia_page_facts_tool,
+            get_wikipedia_pages_tool,
+            register_wikivectors_tools,
+            search_wikipedia_tool,
+            wikivectors_tools,
+            wikivectors_tools_schema,
+        )
+
+        ts = wikivectors_tools_schema(api_key="wv_live_test", base_url=self.base, limit=4)
+        self.assertIsInstance(ts, ToolsSchema)
+        self.assertEqual(len(ts.standard_tools), 5)
+
+        ts_sub = wikivectors_tools_schema(
+            api_key="wv_live_test",
+            base_url=self.base,
+            only=["answer_wikipedia_question", "search_wikipedia"],
+        )
+        self.assertEqual(
+            [t.name for t in ts_sub.standard_tools],
+            ["answer_wikipedia_question", "search_wikipedia"],
+        )
+
+        class _FakeRegisterLLM:
+            def __init__(self):
+                self.registered = []
+
+            def register_function(self, name, handler, **kwargs):
+                self.registered.append((name, handler, kwargs))
+
+        reg_llm = _FakeRegisterLLM()
+        reg_schema = register_wikivectors_tools(
+            reg_llm,
+            api_key="wv_live_test",
+            base_url=self.base,
+            only=["search_wikipedia", "get_wikipedia_page_facts"],
+            cancel_on_interruption=False,
+            timeout_secs=15.0,
+        )
+        self.assertIsInstance(reg_schema, ToolsSchema)
+        self.assertEqual([n for n, _, _ in reg_llm.registered], ["search_wikipedia", "get_wikipedia_page_facts"])
+        self.assertIsNone(reg_schema.standard_tools[0].handler)
+        self.assertEqual(
+            reg_llm.registered[0][2],
+            {"cancel_on_interruption": False, "timeout_secs": 15.0},
+        )
+
+        with self.assertRaises(ValueError) as ctx:
+            wikivectors_tools(api_key="wv_live_test", base_url=self.base, only=["nope"])
+        self.assertIn("search_wikipedia", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_tools(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_tools_schema(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            register_wikivectors_tools(reg_llm, apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+        single = search_wikipedia_tool(api_key="wv_live_test", base_url=self.base, limit=2)
+        s_out = self._invoke(single, {"query": "Ada Lovelace"})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Ada Lovelace", "limit": 2})
+        self.assertEqual(s_out["results"][0]["title"], "2026 FIFA World Cup")
+
+        self.assertEqual(get_wikipedia_pages_tool(api_key="wv_live_test", base_url=self.base).name, "get_wikipedia_pages")
+        self.assertEqual(answer_wikipedia_question_tool(api_key="wv_live_test", base_url=self.base).name, "answer_wikipedia_question")
+        self.assertEqual(check_wikipedia_claims_tool(api_key="wv_live_test", base_url=self.base).name, "check_wikipedia_claims")
+        self.assertEqual(get_wikipedia_page_facts_tool(api_key="wv_live_test", base_url=self.base).name, "get_wikipedia_page_facts")
+
+        # WikiVectorsError returns a structured error dict via result_callback instead of crashing the pipeline.
+        class _BoomClient:
+            def search(self, query, limit=5):
+                from wikivectors import WikiVectorsError
+                raise WikiVectorsError(404, "not_found", "No page found for that query.")
+
+        bad_tool = search_wikipedia_tool(client=_BoomClient())
+        err_out = self._invoke(bad_tool, {"query": "missing"})
+        self.assertIn("No page found for that query.", err_out["error"])
+        self.assertEqual(err_out["code"], "not_found")
+        self.assertFalse(err_out["retryable"])
+
+    @unittest.skipUnless(HAVE_PIPECAT, "pipecat-ai not installed")
+    def test_pipecat_pipeline_runs_auto_registered_and_explicit_tools_end_to_end(self):
+        from pipecat.adapters.llm.services.open_ai_adapter import OpenAILLMAdapter
+        from pipecat.frames.frames import (
+            EndFrame,
+            LLMContextFrame,
+            LLMFullResponseEndFrame,
+            LLMFullResponseStartFrame,
+            LLMRunFrame,
+            LLMTextFrame,
+        )
+        from pipecat.pipeline.pipeline import Pipeline
+        from pipecat.pipeline.worker import PipelineWorker
+        from pipecat.processors.aggregators.llm_context import LLMContext
+        from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
+        from pipecat.processors.frame_processor import FrameProcessor
+        from pipecat.services.llm_service import FunctionCallFromLLM, LLMService
+        from pipecat.workers.runner import WorkerRunner
+        from wikivectors.pipecat import register_wikivectors_tools, wikivectors_tools
+
+        class _FakePipecatLLM(LLMService):
+            adapter_class = OpenAILLMAdapter
+
+            def __init__(self, call_name, call_args):
+                super().__init__()
+                self._call_name = call_name
+                self._call_args = call_args
+                self.turns = 0
+                self.seen_tool_names = []
+
+            async def process_frame(self, frame, direction):
+                await super().process_frame(frame, direction)
+                if isinstance(frame, LLMContextFrame):
+                    ctx = frame.context
+                    if self.turns == 0:
+                        self.turns += 1
+                        tools_arg = getattr(ctx, "tools", None)
+                        if tools_arg is not None and hasattr(tools_arg, "standard_tools"):
+                            self.seen_tool_names = [t.name for t in tools_arg.standard_tools]
+                        await self.run_function_calls(
+                            [
+                                FunctionCallFromLLM(
+                                    function_name=self._call_name,
+                                    tool_call_id="call_1",
+                                    arguments=self._call_args,
+                                    context=ctx,
+                                )
+                            ]
+                        )
+                    else:
+                        self.turns += 1
+                        tool_msgs = [m for m in ctx.messages if isinstance(m, dict) and m.get("role") == "tool"]
+                        payload = json.loads(tool_msgs[-1]["content"])
+                        if "results" in payload:
+                            text = f"Found {payload['results'][0]['title']} ({payload['results'][0]['permalink']})."
+                        else:
+                            text = f"Answer: {payload['answer']} ({payload['sources'][0]['permalink']})."
+                        await self.push_frame(LLMFullResponseStartFrame())
+                        await self.push_frame(LLMTextFrame(text=text))
+                        await self.push_frame(LLMFullResponseEndFrame())
+                else:
+                    await self.push_frame(frame, direction)
+
+        class _Capture(FrameProcessor):
+            def __init__(self, task_ref):
+                super().__init__()
+                self._task_ref = task_ref
+                self.texts = []
+
+            async def process_frame(self, frame, direction):
+                await super().process_frame(frame, direction)
+                if isinstance(frame, LLMTextFrame):
+                    self.texts.append(frame.text)
+                elif isinstance(frame, LLMFullResponseEndFrame):
+                    await self._task_ref["task"].queue_frame(EndFrame())
+                await self.push_frame(frame, direction)
+
+        expected = [
+            "search_wikipedia",
+            "get_wikipedia_pages",
+            "answer_wikipedia_question",
+            "check_wikipedia_claims",
+            "get_wikipedia_page_facts",
+        ]
+
+        async def _run_case(explicit, call_name, call_args):
+            llm = _FakePipecatLLM(call_name, call_args)
+            if explicit:
+                tools_obj = register_wikivectors_tools(llm, api_key="wv_live_test", base_url=self.base, limit=3)
+            else:
+                tools_obj = wikivectors_tools(api_key="wv_live_test", base_url=self.base, limit=3)
+            context = LLMContext(
+                messages=[{"role": "user", "content": "Who won the 2026 FIFA World Cup?"}],
+                tools=tools_obj,
+            )
+            agg = LLMContextAggregatorPair(context)
+            task_ref = {}
+            cap = _Capture(task_ref)
+            pipeline = Pipeline([agg.user(), llm, cap, agg.assistant()])
+            worker = PipelineWorker(pipeline)
+            task_ref["task"] = worker
+            runner = WorkerRunner(handle_sigint=False)
+            await runner.add_workers(worker)
+            await worker.queue_frame(LLMRunFrame())
+            await runner.run()
+            return llm.seen_tool_names, "".join(cap.texts)
+
+        seen_auto, reply_auto = asyncio.run(_run_case(False, "search_wikipedia", {"query": "who won"}))
+        self.assertEqual(seen_auto, expected)
+        self.assertIn("2026 FIFA World Cup", reply_auto)
+        self.assertIn(PASSAGE["permalink"], reply_auto)
+
+        seen_reg, reply_reg = asyncio.run(_run_case(True, "answer_wikipedia_question", {"question": "Who won?"}))
+        self.assertEqual(seen_reg, expected)
+        self.assertIn("Spain", reply_reg)
+        self.assertIn(PASSAGE["permalink"], reply_reg)
 
 
 if __name__ == "__main__":
