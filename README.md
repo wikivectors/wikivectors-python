@@ -458,6 +458,37 @@ print(result.answer)
 
 Or use single-tool builders like `search_wikipedia_tool(limit=3)`.
 
+## LiveKit Agents
+
+```bash
+pip install "wikivectors[livekit]" livekit-plugins-openai
+```
+
+Native async `livekit.agents.llm.FunctionTool` objects and `WikiVectorsToolset` (`wikivectors_toolset()`) for voice and multimodal agents (`search_wikipedia`, `get_wikipedia_pages`, `answer_wikipedia_question`, `check_wikipedia_claims`, `get_wikipedia_page_facts`):
+
+```python
+import asyncio
+from livekit.agents import Agent, AgentSession
+from livekit.plugins import openai
+from wikivectors.livekit import wikivectors_tools
+
+async def main():
+    agent = Agent(
+        instructions="Verify facts using your Wikipedia tools and cite the permalink.",
+        tools=wikivectors_tools(limit=3),  # reads WIKIVECTORS_KEY; optional only=[...]
+    )
+    async with AgentSession(llm=openai.LLM(model="gpt-4o-mini")) as session:
+        await session.start(agent)
+        result = await session.run(user_input="Who won the 2026 FIFA World Cup?")
+        for ev in result.events:
+            if getattr(getattr(ev, "item", None), "type", None) == "message":
+                print("".join(ev.item.content))
+
+asyncio.run(main())
+```
+
+Or pass `tools=[wikivectors_toolset(limit=3)]` (a `livekit.agents.llm.Toolset`) to `Agent(...)` or `AgentSession(...)`, or use single-tool builders like `search_wikipedia_tool(limit=3)`.
+
 ## License
 
 The client is MIT. Wikipedia text is CC BY-SA 4.0: show the `attribution` line, or at least the link, wherever you show the text.

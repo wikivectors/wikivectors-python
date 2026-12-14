@@ -1,8 +1,8 @@
-"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, Microsoft Agent Framework, AutoGen, Haystack, and DSPy integrations.
+"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, Microsoft Agent Framework, AutoGen, Haystack, DSPy, and LiveKit Agents integrations.
 
 Runs against a local fake HTTP server. Framework tests skip cleanly when
 langchain-core, llama-index-core, crewai, openai-agents, smolagents,
-pydantic-ai-slim, google-adk, strands-agents, agno, agent-framework-core, autogen-core, haystack-ai, or dspy is not installed, while shared helper tests always run.
+pydantic-ai-slim, google-adk, strands-agents, agno, agent-framework-core, autogen-core, haystack-ai, dspy, or livekit-agents is not installed, while shared helper tests always run.
 """
 
 import asyncio
@@ -97,6 +97,12 @@ try:
     HAVE_DSPY = True
 except ImportError:
     HAVE_DSPY = False
+
+try:
+    import livekit.agents  # noqa: F401
+    HAVE_LIVEKIT = True
+except ImportError:
+    HAVE_LIVEKIT = False
 
 
 PASSAGE = {
@@ -2431,6 +2437,249 @@ class DspyToolsTest(unittest.TestCase):
         self.assertIn("Spain", res.answer)
         self.assertEqual(ToolFake.calls[-1]["path"], "/v1/search")
         self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 3})
+
+
+class LiveKitToolsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = HTTPServer(("127.0.0.1", 0), ToolFake)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def setUp(self):
+        ToolFake.calls.clear()
+
+    @unittest.skipUnless(HAVE_LIVEKIT, "livekit-agents not installed")
+    def test_wikivectors_tools_returns_five_livekit_tools_and_runs_each(self):
+        from livekit.agents import llm
+        from livekit.agents.llm.utils import build_legacy_openai_schema, build_strict_openai_schema
+        from wikivectors.livekit import wikivectors_tools
+
+        tools = wikivectors_tools(api_key="wv_live_test", base_url=self.base, limit=3)
+        expected = [
+            "search_wikipedia",
+            "get_wikipedia_pages",
+            "answer_wikipedia_question",
+            "check_wikipedia_claims",
+            "get_wikipedia_page_facts",
+        ]
+        self.assertEqual([t.info.name for t in tools], expected)
+        for t in tools:
+            self.assertTrue(llm.is_function_tool(t))
+            self.assertTrue(t.info.description)
+            strict = build_strict_openai_schema(t)
+            legacy = build_legacy_openai_schema(t)
+            self.assertEqual(strict["function"]["name"], t.info.name)
+            self.assertEqual(legacy["function"]["name"], t.info.name)
+            for pname, pschema in strict["function"]["parameters"]["properties"].items():
+                self.assertTrue(pschema.get("description"), f"{t.info.name}.{pname} missing description")
+
+        by_name = {t.info.name: t for t in tools}
+
+        s_raw = asyncio.run(by_name["search_wikipedia"](query="who won"))
+        s = json.loads(s_raw)
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 3})
+        self.assertEqual(s["results"][0]["title"], "2026 FIFA World Cup")
+        self.assertEqual(s["results"][0]["permalink"], PASSAGE["permalink"])
+        self.assertIn("CC BY-SA 4.0", s["license"])
+
+        p_raw = asyncio.run(by_name["get_wikipedia_pages"](titles=["Ada Lovelace"]))
+        p = json.loads(p_raw)
+        self.assertEqual(ToolFake.calls[-1]["body"], {"titles": ["Ada Lovelace"]})
+        self.assertTrue(p["pages"][0]["found"])
+
+        a_raw = asyncio.run(by_name["answer_wikipedia_question"](question="Who won?"))
+        a = json.loads(a_raw)
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Who won?"})
+        self.assertEqual(a["answer"], "Spain")
+        self.assertEqual(a["sources"][0]["revision_id"], 1)
+
+        ch_raw = asyncio.run(
+            by_name["check_wikipedia_claims"](
+                checks=[
+                    {"name": "alive", "question": "Is Ada Lovelace alive?"},
+                    {"name": "born", "question": "Year born?", "type": "number"},
+                ],
+                type="yes_no",
+            )
+        )
+        ch = json.loads(ch_raw)
+        self.assertEqual(
+            ToolFake.calls[-1]["body"]["checks"],
+            [
+                {"name": "alive", "question": "Is Ada Lovelace alive?", "type": "yes_no"},
+                {"name": "born", "question": "Year born?", "type": "number"},
+            ],
+        )
+        self.assertFalse(ch["checks"][0]["value"])
+        self.assertEqual(ch["checks"][1]["value"], 1815)
+
+        f_raw = asyncio.run(by_name["get_wikipedia_page_facts"](title="Ada Lovelace", as_of="2020-06-01"))
+        f = json.loads(f_raw)
+        self.assertEqual(ToolFake.calls[-1]["query"], {"as_of": "2020-06-01"})
+        self.assertEqual(f["infobox"]["type"], "person")
+
+    @unittest.skipUnless(HAVE_LIVEKIT, "livekit-agents not installed")
+    def test_toolset_only_filter_single_builders_and_error_handling(self):
+        from livekit.agents import llm
+        from wikivectors.livekit import (
+            WikiVectorsToolset,
+            answer_wikipedia_question_tool,
+            check_wikipedia_claims_tool,
+            get_wikipedia_page_facts_tool,
+            get_wikipedia_pages_tool,
+            search_wikipedia_tool,
+            wikivectors_tools,
+            wikivectors_toolset,
+        )
+
+        ts = wikivectors_toolset(api_key="wv_live_test", base_url=self.base, limit=3)
+        self.assertIsInstance(ts, WikiVectorsToolset)
+        self.assertIsInstance(ts, llm.Toolset)
+        self.assertEqual(ts.id, "wikivectors")
+        self.assertEqual(len(ts.tools), 5)
+
+        ts_sub = wikivectors_toolset(
+            id="wiki_search",
+            api_key="wv_live_test",
+            base_url=self.base,
+            only=["answer_wikipedia_question", "search_wikipedia"],
+        )
+        self.assertEqual(ts_sub.id, "wiki_search")
+        self.assertEqual([t.info.name for t in ts_sub.tools], ["answer_wikipedia_question", "search_wikipedia"])
+
+        with self.assertRaises(ValueError) as ctx:
+            wikivectors_tools(api_key="wv_live_test", base_url=self.base, only=["nope"])
+        self.assertIn("search_wikipedia", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_tools(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_toolset(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+        single = search_wikipedia_tool(api_key="wv_live_test", base_url=self.base, limit=2)
+        s_out = json.loads(asyncio.run(single(query="Ada Lovelace")))
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Ada Lovelace", "limit": 2})
+        self.assertEqual(s_out["results"][0]["title"], "2026 FIFA World Cup")
+
+        self.assertEqual(get_wikipedia_pages_tool(api_key="wv_live_test", base_url=self.base).info.name, "get_wikipedia_pages")
+        self.assertEqual(answer_wikipedia_question_tool(api_key="wv_live_test", base_url=self.base).info.name, "answer_wikipedia_question")
+        self.assertEqual(check_wikipedia_claims_tool(api_key="wv_live_test", base_url=self.base).info.name, "check_wikipedia_claims")
+        self.assertEqual(get_wikipedia_page_facts_tool(api_key="wv_live_test", base_url=self.base).info.name, "get_wikipedia_page_facts")
+
+        # WikiVectorsError is converted to livekit ToolError so the LLM sees the hint.
+        class _BoomClient:
+            def search(self, query, limit=5):
+                from wikivectors import WikiVectorsError
+                raise WikiVectorsError(404, "not_found", "No page found for that query.")
+
+        bad_tool = search_wikipedia_tool(client=_BoomClient())
+        with self.assertRaises(llm.ToolError) as err_ctx:
+            asyncio.run(bad_tool(query="missing"))
+        self.assertIn("No page found for that query.", err_ctx.exception.message)
+
+    @unittest.skipUnless(HAVE_LIVEKIT, "livekit-agents not installed")
+    def test_agent_session_runs_tools_and_toolset_end_to_end(self):
+        from livekit.agents import Agent, AgentSession, llm
+        from wikivectors.livekit import wikivectors_tools, wikivectors_toolset
+
+        class _FakeStream(llm.LLMStream):
+            def __init__(self, parent, chat_ctx, tools, conn_options, turn, call_name, call_args):
+                super().__init__(parent, chat_ctx=chat_ctx, tools=tools, conn_options=conn_options)
+                self._turn = turn
+                self._call_name = call_name
+                self._call_args = call_args
+
+            async def _run(self):
+                if self._turn == 0:
+                    self._event_ch.send_nowait(
+                        llm.ChatChunk(
+                            id="c1",
+                            delta=llm.ChoiceDelta(
+                                role="assistant",
+                                tool_calls=[
+                                    llm.FunctionToolCall(
+                                        call_id="call_1",
+                                        name=self._call_name,
+                                        arguments=json.dumps(self._call_args),
+                                    )
+                                ],
+                            ),
+                        )
+                    )
+                else:
+                    outs = [m.output for m in self._chat_ctx.items if getattr(m, "type", None) == "function_call_output"]
+                    payload = json.loads(outs[-1])
+                    if "results" in payload:
+                        title = payload["results"][0]["title"]
+                        link = payload["results"][0]["permalink"]
+                        text = f"Found {title} ({link})."
+                    else:
+                        text = f"Answer: {payload['answer']} ({payload['sources'][0]['permalink']})."
+                    self._event_ch.send_nowait(
+                        llm.ChatChunk(id="c2", delta=llm.ChoiceDelta(role="assistant", content=text))
+                    )
+
+        class _FakeLLM(llm.LLM):
+            def __init__(self, call_name, call_args):
+                super().__init__()
+                self._call_name = call_name
+                self._call_args = call_args
+                self.turns = 0
+                self.seen_tools = []
+
+            def chat(self, *, chat_ctx, tools=None, conn_options=None, **kw):
+                self.seen_tools.append([t.info.name for t in (tools or [])])
+                turn = self.turns
+                self.turns += 1
+                return _FakeStream(self, chat_ctx, tools or [], conn_options, turn, self._call_name, self._call_args)
+
+        expected = [
+            "search_wikipedia",
+            "get_wikipedia_pages",
+            "answer_wikipedia_question",
+            "check_wikipedia_claims",
+            "get_wikipedia_page_facts",
+        ]
+
+        async def _run_case(agent_tools, call_name, call_args):
+            fake_llm = _FakeLLM(call_name, call_args)
+            async with AgentSession(llm=fake_llm) as session:
+                await session.start(Agent(instructions="Use Wikipedia tools.", tools=agent_tools))
+                result = await session.run(user_input="Who won the 2026 FIFA World Cup?")
+            msg_events = [e for e in result.events if getattr(getattr(e, "item", None), "type", None) == "message"]
+            out_events = [e for e in result.events if getattr(getattr(e, "item", None), "type", None) == "function_call_output"]
+            return fake_llm.seen_tools[0], out_events[0].item.output, "".join(msg_events[-1].item.content)
+
+        seen_list, raw_out, reply = asyncio.run(
+            _run_case(
+                wikivectors_tools(api_key="wv_live_test", base_url=self.base, limit=3),
+                "search_wikipedia",
+                {"query": "who won"},
+            )
+        )
+        self.assertEqual(seen_list, expected)
+        self.assertEqual(json.loads(raw_out)["results"][0]["title"], "2026 FIFA World Cup")
+        self.assertIn("2026 FIFA World Cup", reply)
+        self.assertIn(PASSAGE["permalink"], reply)
+
+        seen_ts, raw_ts_out, reply_ts = asyncio.run(
+            _run_case(
+                [wikivectors_toolset(api_key="wv_live_test", base_url=self.base, limit=3)],
+                "answer_wikipedia_question",
+                {"question": "Who won?"},
+            )
+        )
+        self.assertEqual(seen_ts, expected)
+        self.assertEqual(json.loads(raw_ts_out)["answer"], "Spain")
+        self.assertIn("Spain", reply_ts)
 
 
 if __name__ == "__main__":

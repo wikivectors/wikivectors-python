@@ -5,12 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "wikivectors"
 dynamic = ["version"]
-description = "Fresh English Wikipedia for AI apps: search, answers, pages, facts and a change feed. A `wikivectors` command (works with no key), plus agent tools and retrievers for OpenAI, OpenAI Agents SDK, Anthropic, Gemini, LangChain, LlamaIndex, CrewAI, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, Microsoft Agent Framework, AutoGen, Haystack and DSPy."
+description = "Fresh English Wikipedia for AI apps: search, answers, pages, facts and a change feed. A `wikivectors` command (works with no key), plus agent tools and retrievers for OpenAI, OpenAI Agents SDK, Anthropic, Gemini, LangChain, LlamaIndex, CrewAI, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, Microsoft Agent Framework, AutoGen, Haystack, DSPy and LiveKit Agents."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
 authors = [{ name = "WikiVectors" }]
-keywords = ["wikipedia", "rag", "retrieval", "openai", "openai-agents", "anthropic", "gemini", "langchain", "llamaindex", "crewai", "smolagents", "pydantic-ai", "google-adk", "strands-agents", "agno", "agent-framework", "autogen", "haystack", "dspy", "search", "llm", "grounding"]
+keywords = ["wikipedia", "rag", "retrieval", "openai", "openai-agents", "anthropic", "gemini", "langchain", "llamaindex", "crewai", "smolagents", "pydantic-ai", "google-adk", "strands-agents", "agno", "agent-framework", "autogen", "haystack", "dspy", "livekit", "livekit-agents", "search", "llm", "grounding"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Intended Audience :: Developers",
@@ -35,6 +35,7 @@ agent-framework = ["agent-framework-core>=1.0"]
 autogen = ["autogen-core>=0.7"]
 haystack = ["haystack-ai>=2.10"]
 dspy = ["dspy>=2.6"]
+livekit = ["livekit-agents>=1.0"]
 
 [project.urls]
 Homepage = "https://wikivectors.com"
