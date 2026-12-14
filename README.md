@@ -519,6 +519,37 @@ context = LLMContext(messages=[...], tools=tools)
 
 Or use `wikivectors_tools_schema(limit=3)` (a `ToolsSchema`) or single-tool builders like `search_wikipedia_tool(limit=3)`.
 
+## Claude Agent SDK
+
+```bash
+pip install "wikivectors[claude-agent-sdk]"
+```
+
+Native in-process Claude Agent SDK MCP server (`wikivectors_mcp_server()`), read-only `SdkMcpTool` objects (`wikivectors_tools()`), and `allowed_tools` helper (`wikivectors_allowed_tools()`) (`search_wikipedia`, `get_wikipedia_pages`, `answer_wikipedia_question`, `check_wikipedia_claims`, `get_wikipedia_page_facts`):
+
+```python
+import asyncio
+from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
+from wikivectors.claude_agent_sdk import wikivectors_allowed_tools, wikivectors_mcp_server
+
+async def main():
+    options = ClaudeAgentOptions(
+        system_prompt="Verify facts using your Wikipedia tools and cite the permalink.",
+        mcp_servers={"wikivectors": wikivectors_mcp_server(limit=3)},  # reads WIKIVECTORS_KEY; optional only=[...]
+        allowed_tools=wikivectors_allowed_tools(),
+    )
+    async with ClaudeSDKClient(options=options) as client:
+        await client.query("Who won the 2026 FIFA World Cup?")
+        async for message in client.receive_response():
+            for block in getattr(message, "content", []) or []:
+                if getattr(block, "text", None):
+                    print(block.text)
+
+asyncio.run(main())
+```
+
+Or build the five `SdkMcpTool` objects directly with `wikivectors_tools(limit=3)` (or single-tool builders like `search_wikipedia_tool(limit=3)`) to combine with your own tools in `create_sdk_mcp_server(...)`.
+
 ## License
 
 The client is MIT. Wikipedia text is CC BY-SA 4.0: show the `attribution` line, or at least the link, wherever you show the text.

@@ -1,8 +1,8 @@
-"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, Microsoft Agent Framework, AutoGen, Haystack, DSPy, LiveKit Agents, and Pipecat integrations.
+"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, Microsoft Agent Framework, AutoGen, Haystack, DSPy, LiveKit Agents, Pipecat, and Claude Agent SDK integrations.
 
 Runs against a local fake HTTP server. Framework tests skip cleanly when
 langchain-core, llama-index-core, crewai, openai-agents, smolagents,
-pydantic-ai-slim, google-adk, strands-agents, agno, agent-framework-core, autogen-core, haystack-ai, dspy, livekit-agents, or pipecat-ai is not installed, while shared helper tests always run.
+pydantic-ai-slim, google-adk, strands-agents, agno, agent-framework-core, autogen-core, haystack-ai, dspy, livekit-agents, pipecat-ai, or claude-agent-sdk is not installed, while shared helper tests always run.
 """
 
 import asyncio
@@ -109,6 +109,12 @@ try:
     HAVE_PIPECAT = True
 except ImportError:
     HAVE_PIPECAT = False
+
+try:
+    import claude_agent_sdk  # noqa: F401
+    HAVE_CLAUDE_AGENT_SDK = True
+except ImportError:
+    HAVE_CLAUDE_AGENT_SDK = False
 
 
 PASSAGE = {
@@ -3006,6 +3012,253 @@ class PipecatToolsTest(unittest.TestCase):
         self.assertEqual(seen_reg, expected)
         self.assertIn("Spain", reply_reg)
         self.assertIn(PASSAGE["permalink"], reply_reg)
+
+
+class ClaudeAgentSdkToolsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = HTTPServer(("127.0.0.1", 0), ToolFake)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def setUp(self):
+        ToolFake.calls.clear()
+
+    def _invoke(self, sdk_tool, arguments):
+        res = asyncio.run(sdk_tool.handler(arguments))
+        self.assertIn("content", res)
+        self.assertEqual(res["content"][0]["type"], "text")
+        return json.loads(res["content"][0]["text"]), bool(res.get("is_error", False))
+
+    @unittest.skipUnless(HAVE_CLAUDE_AGENT_SDK, "claude-agent-sdk not installed")
+    def test_wikivectors_tools_returns_five_sdk_tools_and_runs_each(self):
+        from claude_agent_sdk import SdkMcpTool
+        from wikivectors.claude_agent_sdk import wikivectors_tools
+
+        tools = wikivectors_tools(api_key="wv_live_test", base_url=self.base, limit=3)
+        expected = [
+            "search_wikipedia",
+            "get_wikipedia_pages",
+            "answer_wikipedia_question",
+            "check_wikipedia_claims",
+            "get_wikipedia_page_facts",
+        ]
+        self.assertEqual([t.name for t in tools], expected)
+        for t in tools:
+            self.assertIsInstance(t, SdkMcpTool)
+            self.assertTrue(t.description)
+            self.assertEqual(t.input_schema.get("type"), "object")
+            props = t.input_schema.get("properties") or {}
+            self.assertTrue(props)
+            for pname, pschema in props.items():
+                self.assertTrue(pschema.get("description"), f"{t.name}.{pname} missing description")
+            if t.annotations is not None:
+                ro = getattr(t.annotations, "read_only_hint", getattr(t.annotations, "readOnlyHint", None))
+                dest = getattr(t.annotations, "destructive_hint", getattr(t.annotations, "destructiveHint", None))
+                self.assertTrue(ro)
+                self.assertFalse(dest)
+
+        by_name = {t.name: t for t in tools}
+
+        s, is_err = self._invoke(by_name["search_wikipedia"], {"query": "who won"})
+        self.assertFalse(is_err)
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 3})
+        self.assertEqual(s["results"][0]["title"], "2026 FIFA World Cup")
+        self.assertEqual(s["results"][0]["permalink"], PASSAGE["permalink"])
+        self.assertIn("CC BY-SA 4.0", s["license"])
+
+        self._invoke(by_name["search_wikipedia"], {"query": "who won", "limit": 2})
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 2})
+
+        p, is_err = self._invoke(by_name["get_wikipedia_pages"], {"titles": ["Ada Lovelace"]})
+        self.assertFalse(is_err)
+        self.assertEqual(ToolFake.calls[-1]["body"], {"titles": ["Ada Lovelace"]})
+        self.assertTrue(p["pages"][0]["found"])
+
+        a, is_err = self._invoke(by_name["answer_wikipedia_question"], {"question": "Who won?"})
+        self.assertFalse(is_err)
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Who won?"})
+        self.assertEqual(a["answer"], "Spain")
+        self.assertEqual(a["sources"][0]["revision_id"], 1)
+
+        ch, is_err = self._invoke(
+            by_name["check_wikipedia_claims"],
+            {
+                "checks": [
+                    {"name": "alive", "question": "Is Ada Lovelace alive?"},
+                    {"name": "born", "question": "Year born?", "type": "number"},
+                ],
+                "type": "yes_no",
+            },
+        )
+        self.assertFalse(is_err)
+        self.assertEqual(
+            ToolFake.calls[-1]["body"]["checks"],
+            [
+                {"name": "alive", "question": "Is Ada Lovelace alive?", "type": "yes_no"},
+                {"name": "born", "question": "Year born?", "type": "number"},
+            ],
+        )
+        self.assertFalse(ch["checks"][0]["value"])
+        self.assertEqual(ch["checks"][1]["value"], 1815)
+
+        f, is_err = self._invoke(
+            by_name["get_wikipedia_page_facts"],
+            {"title": "Ada Lovelace", "as_of": "2020-06-01"},
+        )
+        self.assertFalse(is_err)
+        self.assertEqual(ToolFake.calls[-1]["query"], {"as_of": "2020-06-01"})
+        self.assertEqual(f["infobox"]["type"], "person")
+
+    @unittest.skipUnless(HAVE_CLAUDE_AGENT_SDK, "claude-agent-sdk not installed")
+    def test_mcp_server_allowed_tools_only_filter_single_builders_and_error_handling(self):
+        from claude_agent_sdk import ClaudeAgentOptions
+        from wikivectors.claude_agent_sdk import (
+            answer_wikipedia_question_tool,
+            check_wikipedia_claims_tool,
+            get_wikipedia_page_facts_tool,
+            get_wikipedia_pages_tool,
+            search_wikipedia_tool,
+            wikivectors_allowed_tools,
+            wikivectors_mcp_server,
+            wikivectors_tools,
+        )
+
+        server = wikivectors_mcp_server(api_key="wv_live_test", base_url=self.base, limit=4)
+        self.assertEqual(server["type"], "sdk")
+        self.assertEqual(server["name"], "wikivectors")
+        self.assertIsNotNone(server["instance"])
+
+        allowed = wikivectors_allowed_tools()
+        self.assertEqual(
+            allowed,
+            [
+                "mcp__wikivectors__search_wikipedia",
+                "mcp__wikivectors__get_wikipedia_pages",
+                "mcp__wikivectors__answer_wikipedia_question",
+                "mcp__wikivectors__check_wikipedia_claims",
+                "mcp__wikivectors__get_wikipedia_page_facts",
+            ],
+        )
+        self.assertEqual(
+            wikivectors_allowed_tools(server_name="wiki", only=["answer_wikipedia_question", "search_wikipedia"]),
+            ["mcp__wiki__answer_wikipedia_question", "mcp__wiki__search_wikipedia"],
+        )
+
+        # ClaudeAgentOptions accepts server + allowed_tools directly.
+        opts = ClaudeAgentOptions(
+            mcp_servers={"wikivectors": server},
+            allowed_tools=allowed,
+        )
+        self.assertIn("wikivectors", opts.mcp_servers)
+        self.assertEqual(opts.allowed_tools, allowed)
+
+        sub = wikivectors_tools(
+            api_key="wv_live_test",
+            base_url=self.base,
+            only=["answer_wikipedia_question", "search_wikipedia"],
+        )
+        self.assertEqual([t.name for t in sub], ["answer_wikipedia_question", "search_wikipedia"])
+
+        with self.assertRaises(ValueError) as ctx:
+            wikivectors_tools(api_key="wv_live_test", base_url=self.base, only=["nope"])
+        self.assertIn("search_wikipedia", str(ctx.exception))
+
+        with self.assertRaises(ValueError) as ctx:
+            wikivectors_allowed_tools(only=["nope"])
+        self.assertIn("search_wikipedia", str(ctx.exception))
+
+        with self.assertRaises(ValueError):
+            wikivectors_allowed_tools(server_name="   ")
+
+        with self.assertRaises(ValueError):
+            wikivectors_mcp_server(api_key="wv_live_test", base_url=self.base, name="  ")
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_tools(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_mcp_server(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+        single = search_wikipedia_tool(api_key="wv_live_test", base_url=self.base, limit=2)
+        s_out, is_err = self._invoke(single, {"query": "Ada Lovelace"})
+        self.assertFalse(is_err)
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Ada Lovelace", "limit": 2})
+        self.assertEqual(s_out["results"][0]["title"], "2026 FIFA World Cup")
+
+        self.assertEqual(get_wikipedia_pages_tool(api_key="wv_live_test", base_url=self.base).name, "get_wikipedia_pages")
+        self.assertEqual(answer_wikipedia_question_tool(api_key="wv_live_test", base_url=self.base).name, "answer_wikipedia_question")
+        self.assertEqual(check_wikipedia_claims_tool(api_key="wv_live_test", base_url=self.base).name, "check_wikipedia_claims")
+        self.assertEqual(get_wikipedia_page_facts_tool(api_key="wv_live_test", base_url=self.base).name, "get_wikipedia_page_facts")
+
+        # WikiVectorsError returns structured JSON with is_error=True instead of crashing the agent.
+        class _BoomClient:
+            def search(self, query, limit=5):
+                from wikivectors import WikiVectorsError
+                raise WikiVectorsError(404, "not_found", "No page found for that query.")
+
+        bad_tool = search_wikipedia_tool(client=_BoomClient())
+        err_out, is_err = self._invoke(bad_tool, {"query": "missing"})
+        self.assertTrue(is_err)
+        self.assertIn("No page found for that query.", err_out["error"])
+        self.assertEqual(err_out["code"], "not_found")
+        self.assertFalse(err_out["retryable"])
+
+    @unittest.skipUnless(HAVE_CLAUDE_AGENT_SDK, "claude-agent-sdk not installed")
+    def test_in_process_mcp_server_protocol_round_trip(self):
+        import anyio
+        from mcp import ClientSession
+        from mcp.shared.memory import create_client_server_memory_streams
+        from wikivectors.claude_agent_sdk import wikivectors_mcp_server
+
+        server_cfg = wikivectors_mcp_server(api_key="wv_live_test", base_url=self.base, limit=3)
+        expected = [
+            "search_wikipedia",
+            "get_wikipedia_pages",
+            "answer_wikipedia_question",
+            "check_wikipedia_claims",
+            "get_wikipedia_page_facts",
+        ]
+
+        async def _round_trip():
+            async with create_client_server_memory_streams() as (client_streams, server_streams):
+                c_read, c_write = client_streams
+                s_read, s_write = server_streams
+                srv = server_cfg["instance"]
+                async with anyio.create_task_group() as tg:
+                    tg.start_soon(srv.run, s_read, s_write, srv.create_initialization_options())
+                    async with ClientSession(c_read, c_write) as session:
+                        await session.initialize()
+                        listed = await session.list_tools()
+                        search_res = await session.call_tool("search_wikipedia", {"query": "who won"})
+                        answer_res = await session.call_tool("answer_wikipedia_question", {"question": "Who won?"})
+                        bad_res = await session.call_tool("search_wikipedia", {})
+                    tg.cancel_scope.cancel()
+            return listed.tools, search_res, answer_res, bad_res
+
+        tools_list, search_res, answer_res, bad_res = anyio.run(_round_trip)
+        self.assertEqual([t.name for t in tools_list], expected)
+
+        s_err = getattr(search_res, "is_error", getattr(search_res, "isError", False))
+        self.assertFalse(s_err)
+        s_data = json.loads(search_res.content[0].text)
+        self.assertEqual(s_data["results"][0]["title"], "2026 FIFA World Cup")
+        self.assertEqual(s_data["results"][0]["permalink"], PASSAGE["permalink"])
+
+        a_err = getattr(answer_res, "is_error", getattr(answer_res, "isError", False))
+        self.assertFalse(a_err)
+        a_data = json.loads(answer_res.content[0].text)
+        self.assertEqual(a_data["answer"], "Spain")
+
+        b_err = getattr(bad_res, "is_error", getattr(bad_res, "isError", False))
+        self.assertTrue(b_err)
+        self.assertIn("query", bad_res.content[0].text)
 
 
 if __name__ == "__main__":

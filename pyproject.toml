@@ -5,12 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "wikivectors"
 dynamic = ["version"]
-description = "Fresh English Wikipedia for AI apps: search, answers, pages, facts and a change feed. A `wikivectors` command (works with no key), plus agent tools and retrievers for OpenAI, OpenAI Agents SDK, Anthropic, Gemini, LangChain, LlamaIndex, CrewAI, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, Microsoft Agent Framework, AutoGen, Haystack, DSPy, LiveKit Agents and Pipecat."
+description = "Fresh English Wikipedia for AI apps: search, answers, pages, facts and a change feed. A `wikivectors` command (works with no key), plus agent tools and retrievers for OpenAI, OpenAI Agents SDK, Anthropic, Claude Agent SDK, Gemini, LangChain, LlamaIndex, CrewAI, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, Microsoft Agent Framework, AutoGen, Haystack, DSPy, LiveKit Agents and Pipecat."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
 authors = [{ name = "WikiVectors" }]
-keywords = ["wikipedia", "rag", "retrieval", "openai", "openai-agents", "anthropic", "gemini", "langchain", "llamaindex", "crewai", "smolagents", "pydantic-ai", "google-adk", "strands-agents", "agno", "agent-framework", "autogen", "haystack", "dspy", "livekit", "livekit-agents", "pipecat", "pipecat-ai", "search", "llm", "grounding"]
+keywords = ["wikipedia", "rag", "retrieval", "openai", "openai-agents", "anthropic", "claude-agent-sdk", "gemini", "langchain", "llamaindex", "crewai", "smolagents", "pydantic-ai", "google-adk", "strands-agents", "agno", "agent-framework", "autogen", "haystack", "dspy", "livekit", "livekit-agents", "pipecat", "pipecat-ai", "search", "llm", "grounding"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Intended Audience :: Developers",
@@ -37,6 +37,7 @@ haystack = ["haystack-ai>=2.10"]
 dspy = ["dspy>=2.6"]
 livekit = ["livekit-agents>=1.0"]
 pipecat = ["pipecat-ai>=0.0.80"]
+claude-agent-sdk = ["claude-agent-sdk>=0.1"]
 
 [project.urls]
 Homepage = "https://wikivectors.com"
