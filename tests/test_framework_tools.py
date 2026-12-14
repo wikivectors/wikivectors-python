@@ -1,8 +1,8 @@
-"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, Microsoft Agent Framework, AutoGen, and Haystack integrations.
+"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, Microsoft Agent Framework, AutoGen, Haystack, and DSPy integrations.
 
 Runs against a local fake HTTP server. Framework tests skip cleanly when
 langchain-core, llama-index-core, crewai, openai-agents, smolagents,
-pydantic-ai-slim, google-adk, strands-agents, agno, agent-framework-core, autogen-core, or haystack-ai is not installed, while shared helper tests always run.
+pydantic-ai-slim, google-adk, strands-agents, agno, agent-framework-core, autogen-core, haystack-ai, or dspy is not installed, while shared helper tests always run.
 """
 
 import asyncio
@@ -91,6 +91,12 @@ try:
     HAVE_HAYSTACK = True
 except ImportError:
     HAVE_HAYSTACK = False
+
+try:
+    import dspy  # noqa: F401
+    HAVE_DSPY = True
+except ImportError:
+    HAVE_DSPY = False
 
 
 PASSAGE = {
@@ -2260,6 +2266,171 @@ class HaystackToolsTest(unittest.TestCase):
         )
         self.assertEqual(ts_seen, expected)
         self.assertIn("Spain", ts_text)
+
+
+class DspyToolsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = HTTPServer(("127.0.0.1", 0), ToolFake)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def setUp(self):
+        ToolFake.calls.clear()
+
+    @unittest.skipUnless(HAVE_DSPY, "dspy not installed")
+    def test_wikivectors_tools_returns_five_dspy_tools_and_runs_each(self):
+        import dspy
+        from wikivectors.dspy import wikivectors_tools
+
+        tools = wikivectors_tools(api_key="wv_live_test", base_url=self.base, limit=3)
+        expected = [
+            "search_wikipedia",
+            "get_wikipedia_pages",
+            "answer_wikipedia_question",
+            "check_wikipedia_claims",
+            "get_wikipedia_page_facts",
+        ]
+        self.assertEqual([t.name for t in tools], expected)
+        for t in tools:
+            self.assertIsInstance(t, dspy.Tool)
+            self.assertTrue(t.desc)
+            self.assertTrue(t.args)
+            for pname, schema in t.args.items():
+                self.assertTrue(schema.get("description"), f"{t.name}.{pname} missing parameter description")
+            if hasattr(t, "as_function_tool"):
+                fn_tool = t.as_function_tool()
+                self.assertEqual(fn_tool.name, t.name)
+
+        by_name = {t.name: t for t in tools}
+
+        s = by_name["search_wikipedia"](query="who won")
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 3})
+        self.assertEqual(s["results"][0]["title"], "2026 FIFA World Cup")
+        self.assertEqual(s["results"][0]["permalink"], PASSAGE["permalink"])
+        self.assertIn("CC BY-SA 4.0", s["license"])
+
+        s_async = asyncio.run(by_name["search_wikipedia"].acall(query="who won", limit=2))
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 2})
+        self.assertEqual(s_async["results"][0]["title"], "2026 FIFA World Cup")
+
+        p = by_name["get_wikipedia_pages"](titles=["Ada Lovelace"])
+        self.assertEqual(ToolFake.calls[-1]["body"], {"titles": ["Ada Lovelace"]})
+        self.assertTrue(p["pages"][0]["found"])
+
+        a = by_name["answer_wikipedia_question"](question="Who won?")
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Who won?"})
+        self.assertEqual(a["answer"], "Spain")
+        self.assertEqual(a["sources"][0]["revision_id"], 1)
+
+        ch = by_name["check_wikipedia_claims"](
+            checks=[
+                {"name": "alive", "question": "Is Ada Lovelace alive?"},
+                {"name": "born", "question": "Year born?", "type": "number"},
+            ],
+            type="yes_no",
+        )
+        self.assertEqual(
+            ToolFake.calls[-1]["body"]["checks"],
+            [
+                {"name": "alive", "question": "Is Ada Lovelace alive?", "type": "yes_no"},
+                {"name": "born", "question": "Year born?", "type": "number"},
+            ],
+        )
+        self.assertFalse(ch["checks"][0]["value"])
+        self.assertEqual(ch["checks"][1]["value"], 1815)
+
+        f = by_name["get_wikipedia_page_facts"](title="Ada Lovelace", as_of="2020-06-01")
+        self.assertEqual(ToolFake.calls[-1]["query"], {"as_of": "2020-06-01"})
+        self.assertEqual(f["infobox"]["type"], "person")
+
+    @unittest.skipUnless(HAVE_DSPY, "dspy not installed")
+    def test_only_filter_single_builders_and_option_hint(self):
+        from wikivectors.dspy import (
+            answer_wikipedia_question_tool,
+            check_wikipedia_claims_tool,
+            get_wikipedia_page_facts_tool,
+            get_wikipedia_pages_tool,
+            search_wikipedia_tool,
+            wikivectors_tools,
+        )
+
+        subset = wikivectors_tools(
+            api_key="wv_live_test",
+            base_url=self.base,
+            only=["answer_wikipedia_question", "search_wikipedia"],
+        )
+        self.assertEqual([t.name for t in subset], ["answer_wikipedia_question", "search_wikipedia"])
+
+        with self.assertRaises(ValueError) as ctx:
+            wikivectors_tools(api_key="wv_live_test", base_url=self.base, only=["nope"])
+        self.assertIn("search_wikipedia", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_tools(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+        single = search_wikipedia_tool(api_key="wv_live_test", base_url=self.base, limit=2)
+        s_out = single(query="Ada Lovelace")
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "Ada Lovelace", "limit": 2})
+        self.assertEqual(s_out["results"][0]["title"], "2026 FIFA World Cup")
+
+        self.assertEqual(get_wikipedia_pages_tool(api_key="wv_live_test", base_url=self.base).name, "get_wikipedia_pages")
+        self.assertEqual(answer_wikipedia_question_tool(api_key="wv_live_test", base_url=self.base).name, "answer_wikipedia_question")
+        self.assertEqual(check_wikipedia_claims_tool(api_key="wv_live_test", base_url=self.base).name, "check_wikipedia_claims")
+        self.assertEqual(get_wikipedia_page_facts_tool(api_key="wv_live_test", base_url=self.base).name, "get_wikipedia_page_facts")
+
+    @unittest.skipUnless(HAVE_DSPY, "dspy not installed")
+    def test_dspy_react_runs_tools_end_to_end(self):
+        import dspy
+        from dspy.adapters.types.tool import ToolCalls
+        from dspy.utils.dummies import DummyLM
+        from wikivectors.dspy import wikivectors_tools
+
+        tools = wikivectors_tools(api_key="wv_live_test", base_url=self.base, limit=3)
+        lm = DummyLM(
+            [
+                {
+                    "next_thought": "Search Wikipedia for the 2026 FIFA World Cup winner.",
+                    "tool_calls": ToolCalls(
+                        tool_calls=[
+                            ToolCalls.ToolCall(name="search_wikipedia", args={"query": "who won"}),
+                        ]
+                    ),
+                },
+                {
+                    "next_thought": "The search result says Spain won.",
+                    "tool_calls": ToolCalls(
+                        tool_calls=[
+                            ToolCalls.ToolCall(
+                                name="submit",
+                                args={"answer": "Spain won (https://en.wikipedia.org/w/index.php?oldid=1)."},
+                            ),
+                        ]
+                    ),
+                },
+            ]
+        )
+        react = dspy.ReAct("question -> answer", tools=tools, max_iters=4)
+        self.assertEqual(
+            [k for k in react.tools if k != "submit"],
+            [
+                "search_wikipedia",
+                "get_wikipedia_pages",
+                "answer_wikipedia_question",
+                "check_wikipedia_claims",
+                "get_wikipedia_page_facts",
+            ],
+        )
+        with dspy.context(lm=lm):
+            res = react(question="Who won the 2026 FIFA World Cup?")
+        self.assertIn("Spain", res.answer)
+        self.assertEqual(ToolFake.calls[-1]["path"], "/v1/search")
+        self.assertEqual(ToolFake.calls[-1]["body"], {"query": "who won", "limit": 3})
 
 
 if __name__ == "__main__":

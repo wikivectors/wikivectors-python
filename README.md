@@ -423,6 +423,41 @@ print(result["last_message"].text)
 
 Or pass `tools=wikivectors_toolset(limit=3)` (a Haystack `Toolset`) or use single-tool builders like `search_wikipedia_tool(limit=3)`.
 
+## DSPy
+
+```bash
+pip install "wikivectors[dspy]"
+```
+
+Retriever module (`WikiVectorsRM`, a `dspy.Retrieve` subclass usable globally with `dspy.configure(rm=...)` or called directly):
+
+```python
+import dspy
+from wikivectors.dspy import WikiVectorsRM
+
+dspy.configure(rm=WikiVectorsRM(k=3))  # reads WIKIVECTORS_KEY
+passages = dspy.Retrieve(k=3)("who won the 2026 FIFA World Cup").passages
+for p in passages:
+    print(p)
+```
+
+Native `dspy.Tool` objects for `dspy.ReAct` (`search_wikipedia`, `get_wikipedia_pages`, `answer_wikipedia_question`, `check_wikipedia_claims`, `get_wikipedia_page_facts`):
+
+```python
+import dspy
+from wikivectors.dspy import wikivectors_tools
+
+dspy.configure(lm=dspy.LM("openai/gpt-4o-mini"))
+react = dspy.ReAct(
+    "question -> answer",
+    tools=wikivectors_tools(limit=3),  # reads WIKIVECTORS_KEY; optional only=[...]
+)
+result = react(question="Who won the 2026 FIFA World Cup? Cite the Wikipedia permalink.")
+print(result.answer)
+```
+
+Or use single-tool builders like `search_wikipedia_tool(limit=3)`.
+
 ## License
 
 The client is MIT. Wikipedia text is CC BY-SA 4.0: show the `attribution` line, or at least the link, wherever you show the text.

@@ -1,4 +1,4 @@
-"""LangChain, LlamaIndex, and Haystack retrievers, against the same fake API. Skipped when the framework isn't installed."""
+"""LangChain, LlamaIndex, Haystack, and DSPy retrievers, against the same fake API. Skipped when the framework isn't installed."""
 
 import asyncio
 import threading
@@ -22,6 +22,11 @@ try:
     HAVE_HAYSTACK = True
 except ImportError:
     HAVE_HAYSTACK = False
+try:
+    import dspy  # noqa: F401
+    HAVE_DSPY = True
+except ImportError:
+    HAVE_DSPY = False
 
 
 class RetrieverTest(unittest.TestCase):
@@ -151,6 +156,63 @@ class RetrieverTest(unittest.TestCase):
 
         with self.assertRaises(TypeError) as ctx:
             WikiVectorsRetriever(apiKey="wv_live_test", base_url=self.base)
+        self.assertIn("Did you mean api_key=", str(ctx.exception))
+
+    @unittest.skipUnless(HAVE_DSPY, "dspy not installed")
+    def test_dspy_retriever_direct_and_configured(self):
+        import dspy
+        from wikivectors.dspy import WikiVectorsRM
+
+        rm = WikiVectorsRM(api_key="wv_live_test", k=2, base_url=self.base)
+        self.assertIsInstance(rm, dspy.Retrieve)
+        hits = rm("who won")
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0].text, PASSAGE["text"])
+        self.assertEqual(hits[0].title, PASSAGE["title"])
+        self.assertEqual(hits[0].section, "Final")
+        self.assertEqual(hits[0].permalink, PASSAGE["permalink"])
+        self.assertEqual(hits[0].revision_id, 1)
+        self.assertEqual(hits[0].score, 0.9)
+        self.assertIn("2026 FIFA World Cup", hits[0].long_text)
+        self.assertIn(PASSAGE["permalink"], hits[0].long_text)
+        self.assertEqual(Fake.calls[-1]["body"], {"query": "who won", "limit": 2})
+
+        # Multi-query and per-call overrides (k, max_age_days, min_match).
+        multi = rm(["who won", ""], k=4, max_age_days=30, min_match=0.6)
+        self.assertEqual(len(multi), 1)
+        self.assertEqual(
+            Fake.calls[-1]["body"],
+            {"query": "who won", "limit": 4, "max_age_days": 30, "min_match": 0.6},
+        )
+
+        # include_source=False keeps raw paragraph text in long_text.
+        raw_rm = WikiVectorsRM(api_key="wv_live_test", k=2, base_url=self.base, include_source=False)
+        self.assertEqual(raw_rm("who won")[0].long_text, PASSAGE["text"])
+
+        # Works globally via dspy.context(rm=...) + dspy.Retrieve(k=...).
+        with dspy.context(rm=rm):
+            pred = dspy.Retrieve(k=3)("who won")
+        self.assertEqual(len(pred.passages), 1)
+        self.assertIn(PASSAGE["text"], pred.passages[0])
+        self.assertIn(PASSAGE["permalink"], pred.passages[0])
+        self.assertEqual(Fake.calls[-1]["body"], {"query": "who won", "limit": 3})
+
+        # dump_state / load_state round-trip k cleanly.
+        self.assertEqual(rm.dump_state(), {"k": 2})
+        rm.load_state({"k": 6})
+        self.assertEqual(rm.k, 6)
+
+    @unittest.skipUnless(HAVE_DSPY, "dspy not installed")
+    def test_dspy_option_hints(self):
+        from wikivectors.dspy import WikiVectorsRM
+
+        for name in ("top_k", "limit", "top_k_results", "similarity_top_k", "max_results"):
+            with self.assertRaises(TypeError) as ctx:
+                WikiVectorsRM(api_key="wv_live_test", base_url=self.base, **{name: 10})
+            self.assertIn("k=", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx:
+            WikiVectorsRM(apiKey="wv_live_test", base_url=self.base)
         self.assertIn("Did you mean api_key=", str(ctx.exception))
 
 
