@@ -29,11 +29,14 @@ export WIKIVECTORS_KEY=wv_live_...
 ## From your terminal (no key needed)
 
 ```bash
+uvx wikivectors init                                # auto-configure MCP in installed AI tools (14 tools; --dry-run to preview)
 uvx wikivectors "who designed the Eiffel Tower"     # or: pipx run wikivectors ...
 wikivectors search "who invented Python" "when was Ada Lovelace born" -n 1   # up to 5 in parallel
 wikivectors search -q "Tokyo" -q "Paris" --quiet    # clean plain text for pipes & agent shells
 wikivectors page "Ada Lovelace"
 ```
+
+`wikivectors init` auto-detects installed AI tools (Claude Code, Claude Desktop, Cursor, VS Code, OpenAI Codex, Gemini CLI, OpenCode, Pi, Copilot CLI, OpenClaw, Hermes Agent, Windsurf, Kiro, and LM Studio) and merges WikiVectors non-destructively into their config files (OAuth `/mcp/connect` by default, or `--key <key>` / `--keyless`, `--client <list>`, `--workspace`, `--force`, `--dry-run`, `--json`). No Node.js needed.
 
 After `pip install wikivectors`, if your shell says `wikivectors` is not found (pip's Scripts folder is not on PATH, common on Windows), use `python -m wikivectors ...` instead (0.14.11+).
 

@@ -22,8 +22,9 @@ import urllib.parse
 
 from . import __version__
 from .client import DEFAULT_BASE_URL, WikiVectors, WikiVectorsError, _call
+from .init import run_init
 
-COMMANDS = ("search", "answer", "page", "facts", "tables")
+COMMANDS = ("search", "answer", "page", "facts", "tables", "init")
 GET_KEY = "Get a free key (1,000 searches a month) at https://wikivectors.com/account, then set WIKIVECTORS_KEY."
 NO_KEY_NOTE = "(No key: free tries, 500 an hour. " + GET_KEY + ")"
 
@@ -60,6 +61,8 @@ def main(argv=None, stdout=None, stderr=None, env=None):
         argv[1:1] = front
     else:
         argv = front + argv  # nothing to move them after: let argparse say what's wrong
+    if argv and argv[0] == "init":
+        return run_init(argv[1:], env=env, stdout=stdout, stderr=stderr)
     parser = _parser()
     if not argv:
         parser.print_help(stdout)
@@ -136,7 +139,7 @@ def main(argv=None, stdout=None, stderr=None, env=None):
 API_ONLY = ("similar", "identify", "titles", "changes", "checks", "watches")
 
 
-WHAT = {"search": "QUESTION", "answer": "QUESTION", "page": "TITLE", "facts": "TITLE", "tables": "TITLE"}
+WHAT = {"search": "QUESTION", "answer": "QUESTION", "page": "TITLE", "facts": "TITLE", "tables": "TITLE", "init": ""}
 COMMAND_LIST = "Commands: " + ", ".join(COMMANDS) + "."
 
 
@@ -152,6 +155,8 @@ def _not_a_command(word, rest="", lead="The command line has no {w} command: in"
                 f"see https://wikivectors.com/docs#{low}")
     close = difflib.get_close_matches(low, COMMANDS, n=1, cutoff=0.8)
     if close:
+        if close[0] == "init":
+            return "Did you mean: wikivectors init"
         return f"Did you mean: wikivectors {close[0]} " + (f'"{rest}"' if rest else WHAT[close[0]])
     return ""
 
@@ -457,13 +462,13 @@ def _parser():
     p = argparse.ArgumentParser(
         prog="wikivectors",
         description="Fresh English Wikipedia from your terminal: cited paragraphs, answers, pages, infobox facts and tables.",
-        epilog='Examples:\n  wikivectors search "who designed the Eiffel Tower"\n  wikivectors answer "who won the 2026 FIFA World Cup"\n'
+        epilog='Examples:\n  wikivectors init --dry-run\n  wikivectors search "who designed the Eiffel Tower"\n  wikivectors answer "who won the 2026 FIFA World Cup"\n'
                '  wikivectors page "Ada Lovelace"\n  wikivectors facts Tokyo\n  wikivectors tables "List of tallest buildings"\n\n'
                "No key: search and page work, 500 free tries an hour.\n" + GET_KEY,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("--version", action="version", version=f"wikivectors {__version__}")
-    sub = p.add_subparsers(dest="cmd", metavar="{search,answer,page,facts,tables}")
+    sub = p.add_subparsers(dest="cmd", metavar="{search,answer,page,facts,tables,init}")
 
     def cmd(name, help_, what, nargs="+"):
         c = sub.add_parser(name, help=help_, description=help_)
@@ -486,6 +491,7 @@ def _parser():
     tb.add_argument("--rows", type=int, default=20, help="rows to print per table (default 20; -1 for all, or use --json)")
     tb.add_argument("--table", type=int, help="only table N (1 is the first)")
     tb.add_argument("--csv", action="store_true", help="print one table as CSV (table 1 unless --table); the credit line goes to stderr")
+    sub.add_parser("init", help="configure WikiVectors MCP in your installed AI tools (14 tools supported)", add_help=False)
     p.commands = sub.choices
     return p
 
