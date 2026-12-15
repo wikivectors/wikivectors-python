@@ -1,8 +1,8 @@
-"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, Microsoft Agent Framework, AutoGen, Haystack, DSPy, LiveKit Agents, Pipecat, and Claude Agent SDK integrations.
+"""Tests for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, Microsoft Agent Framework, AutoGen, Haystack, DSPy, LiveKit Agents, Pipecat, Claude Agent SDK, and CAMEL-AI integrations.
 
 Runs against a local fake HTTP server. Framework tests skip cleanly when
 langchain-core, llama-index-core, crewai, openai-agents, smolagents,
-pydantic-ai-slim, google-adk, strands-agents, agno, agent-framework-core, autogen-core, haystack-ai, dspy, livekit-agents, pipecat-ai, or claude-agent-sdk is not installed, while shared helper tests always run.
+pydantic-ai-slim, google-adk, strands-agents, agno, agent-framework-core, autogen-core, haystack-ai, dspy, livekit-agents, pipecat-ai, claude-agent-sdk, or camel-ai is not installed, while shared helper tests always run.
 """
 
 import asyncio
@@ -115,6 +115,12 @@ try:
     HAVE_CLAUDE_AGENT_SDK = True
 except ImportError:
     HAVE_CLAUDE_AGENT_SDK = False
+
+try:
+    from camel.toolkits import BaseToolkit, FunctionTool  # noqa: F401
+    HAVE_CAMEL = True
+except ImportError:
+    HAVE_CAMEL = False
 
 
 PASSAGE = {
@@ -3259,6 +3265,282 @@ class ClaudeAgentSdkToolsTest(unittest.TestCase):
         b_err = getattr(bad_res, "is_error", getattr(bad_res, "isError", False))
         self.assertTrue(b_err)
         self.assertIn("query", bad_res.content[0].text)
+
+
+@unittest.skipUnless(HAVE_CAMEL, "camel-ai not installed")
+class CamelToolsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = HTTPServer(("127.0.0.1", 0), ToolFake)
+        cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def setUp(self):
+        ToolFake.calls = []
+
+    def test_toolkit_schemas_and_names(self):
+        from camel.toolkits import BaseToolkit, FunctionTool
+        from wikivectors.camel import WikiVectorsToolkit, wikivectors_toolkit, wikivectors_tools
+
+        tk = wikivectors_toolkit(api_key="wv_live_test", base_url=self.base, limit=3)
+        self.assertIsInstance(tk, WikiVectorsToolkit)
+        self.assertIsInstance(tk, BaseToolkit)
+
+        tools = tk.get_tools()
+        expected = [
+            "search_wikipedia",
+            "get_wikipedia_pages",
+            "answer_wikipedia_question",
+            "check_wikipedia_claims",
+            "get_wikipedia_page_facts",
+        ]
+        self.assertEqual([t.get_function_name() for t in tools], expected)
+        self.assertEqual([t.get_function_name() for t in wikivectors_tools(api_key="wv_live_test", base_url=self.base)], expected)
+
+        for t in tools:
+            self.assertIsInstance(t, FunctionTool)
+            schema = t.get_openai_tool_schema()
+            self.assertEqual(schema["type"], "function")
+            fn = schema["function"]
+            self.assertTrue(fn.get("strict"))
+            params = fn["parameters"]
+            self.assertIs(params.get("additionalProperties"), False)
+            self.assertEqual(set(params["required"]), set(params["properties"].keys()))
+
+        # Verify nested check_wikipedia_claims item schema is OpenAI strict-mode valid
+        checks_schema = tools[3].get_openai_tool_schema()["function"]["parameters"]["properties"]["checks"]["items"]
+        self.assertIs(checks_schema.get("additionalProperties"), False)
+        self.assertEqual(set(checks_schema["required"]), {"name", "question", "type", "options"})
+
+    def test_all_five_tools_and_direct_methods(self):
+        from wikivectors.camel import wikivectors_toolkit
+
+        tk = wikivectors_toolkit(api_key="wv_live_test", base_url=self.base, limit=3)
+        by_name = {t.get_function_name(): t for t in tk.get_tools()}
+
+        # 1. search_wikipedia (default limit, explicit limit, and clamping)
+        r_search = json.loads(by_name["search_wikipedia"](query="who won"))
+        self.assertEqual(r_search["results"][0]["title"], "2026 FIFA World Cup")
+        self.assertEqual(r_search["results"][0]["permalink"], PASSAGE["permalink"])
+        self.assertIn("CC BY-SA", r_search["license"])
+        self.assertEqual(ToolFake.calls[-1]["body"]["limit"], 3)
+
+        json.loads(by_name["search_wikipedia"](query="who won", limit=99))
+        self.assertEqual(ToolFake.calls[-1]["body"]["limit"], 10)
+
+        # Direct method call on the toolkit
+        r_direct = json.loads(tk.search_wikipedia("who won", limit=2))
+        self.assertEqual(r_direct["results"][0]["title"], "2026 FIFA World Cup")
+        self.assertEqual(ToolFake.calls[-1]["body"]["limit"], 2)
+
+        # 2. get_wikipedia_pages
+        r_pages = json.loads(by_name["get_wikipedia_pages"](titles=["Ada Lovelace"]))
+        self.assertEqual(r_pages["pages"][0]["title"], "Ada Lovelace")
+        self.assertTrue(r_pages["pages"][0]["found"])
+
+        # 3. answer_wikipedia_question
+        r_ans = json.loads(by_name["answer_wikipedia_question"](question="Who won?"))
+        self.assertTrue(r_ans["answered"])
+        self.assertEqual(r_ans["answer"], "Spain")
+        self.assertEqual(r_ans["sources"][0]["permalink"], PASSAGE["permalink"])
+
+        # 4. check_wikipedia_claims (minimal dict AND strict full dict + default type)
+        r_chk1 = json.loads(
+            by_name["check_wikipedia_claims"](
+                checks=[{"question": "Year Ada Lovelace was born?"}],
+                type="number",
+            )
+        )
+        self.assertEqual(r_chk1["answered"], 1)
+        self.assertEqual(r_chk1["checks"][0]["value"], 1815)
+        self.assertEqual(ToolFake.calls[-1]["body"]["checks"][0]["type"], "number")
+
+        r_chk2 = json.loads(
+            by_name["check_wikipedia_claims"](
+                checks=[{"name": "born", "question": "Year Ada Lovelace was born?", "type": "number", "options": None}],
+                type=None,
+            )
+        )
+        self.assertEqual(r_chk2["checks"][0]["name"], "born")
+        self.assertEqual(r_chk2["checks"][0]["value"], 1815)
+
+        # 5. get_wikipedia_page_facts (with as_of)
+        r_facts = json.loads(by_name["get_wikipedia_page_facts"](title="Ada Lovelace", as_of="2020-06-01"))
+        self.assertTrue(r_facts["found"])
+        self.assertEqual(r_facts["infobox"]["facts"][0]["value"], "10 December 1815")
+        self.assertEqual(ToolFake.calls[-1]["query"]["as_of"], "2020-06-01")
+
+    def test_single_tool_builders_and_shared_client(self):
+        from wikivectors.camel import (
+            answer_wikipedia_question_tool,
+            check_wikipedia_claims_tool,
+            get_wikipedia_page_facts_tool,
+            get_wikipedia_pages_tool,
+            search_wikipedia_tool,
+            wikivectors_toolkit,
+        )
+
+        wv = WikiVectors(api_key="wv_live_shared", base_url=self.base)
+        tk = wikivectors_toolkit(client=wv, limit=4)
+        self.assertIs(tk._wv, wv)
+
+        singles = [
+            search_wikipedia_tool(client=wv, limit=2),
+            get_wikipedia_pages_tool(client=wv),
+            answer_wikipedia_question_tool(client=wv),
+            check_wikipedia_claims_tool(client=wv),
+            get_wikipedia_page_facts_tool(client=wv),
+        ]
+        self.assertEqual(
+            [t.get_function_name() for t in singles],
+            [
+                "search_wikipedia",
+                "get_wikipedia_pages",
+                "answer_wikipedia_question",
+                "check_wikipedia_claims",
+                "get_wikipedia_page_facts",
+            ],
+        )
+        json.loads(singles[0](query="ada"))
+        self.assertEqual(ToolFake.calls[-1]["body"]["limit"], 2)
+
+    def test_only_filter_unknown_tool_timeout_and_option_typos(self):
+        from wikivectors.camel import WikiVectorsToolkit, wikivectors_toolkit, wikivectors_tools
+
+        sub = wikivectors_tools(
+            api_key="wv_live_test",
+            base_url=self.base,
+            only=["search_wikipedia", "get_wikipedia_page_facts"],
+        )
+        self.assertEqual([t.get_function_name() for t in sub], ["search_wikipedia", "get_wikipedia_page_facts"])
+
+        with self.assertRaises(ValueError):
+            WikiVectorsToolkit(api_key="wv_live_test", base_url=self.base, only=["nope"])
+
+        with self.assertRaises(ValueError):
+            WikiVectorsToolkit(api_key="wv_live_test", base_url=self.base, timeout=0)
+
+        with self.assertRaises(TypeError) as ctx:
+            wikivectors_toolkit(key="wv_live_test")
+        self.assertIn("api_key", str(ctx.exception))
+
+        with self.assertRaises(TypeError) as ctx2:
+            wikivectors_tools(key="wv_live_test")
+        self.assertIn("api_key", str(ctx2.exception))
+
+    def test_chat_agent_tool_call_round_trip(self):
+        from camel.agents import ChatAgent
+        from camel.models import BaseModelBackend
+        from camel.types import ModelType
+        from camel.utils import OpenAITokenCounter
+        from openai.types.chat import ChatCompletion, ChatCompletionMessage, ChatCompletionMessageToolCall
+        from openai.types.chat.chat_completion import Choice
+        from openai.types.chat.chat_completion_message_tool_call import Function as OaiFunction
+        from openai.types.completion_usage import CompletionUsage
+        from wikivectors.camel import wikivectors_toolkit
+
+        class FakeCamelModel(BaseModelBackend):
+            def __init__(self):
+                super().__init__(model_type=ModelType.GPT_4O_MINI)
+                self.calls = 0
+                self.seen_tool_names = []
+
+            def _run(self, messages, response_format=None, tools=None):
+                self.calls += 1
+                if tools:
+                    self.seen_tool_names = [t["function"]["name"] for t in tools]
+                if self.calls == 1:
+                    msg = ChatCompletionMessage(
+                        role="assistant",
+                        content=None,
+                        tool_calls=[
+                            ChatCompletionMessageToolCall(
+                                id="call_1",
+                                type="function",
+                                function=OaiFunction(
+                                    name="search_wikipedia",
+                                    arguments=json.dumps({"query": "who won 2026 FIFA World Cup", "limit": 2}),
+                                ),
+                            ),
+                            ChatCompletionMessageToolCall(
+                                id="call_2",
+                                type="function",
+                                function=OaiFunction(
+                                    name="check_wikipedia_claims",
+                                    arguments=json.dumps(
+                                        {
+                                            "checks": [
+                                                {
+                                                    "name": "winner",
+                                                    "question": "Did Spain win?",
+                                                    "type": "yes_no",
+                                                    "options": None,
+                                                }
+                                            ],
+                                            "type": None,
+                                        }
+                                    ),
+                                ),
+                            ),
+                        ],
+                    )
+                    finish = "tool_calls"
+                else:
+                    msg = ChatCompletionMessage(
+                        role="assistant",
+                        content=f"Spain won the 2026 FIFA World Cup ({PASSAGE['permalink']}).",
+                    )
+                    finish = "stop"
+                return ChatCompletion(
+                    id=f"chatcmpl-{self.calls}",
+                    choices=[Choice(index=0, message=msg, finish_reason=finish)],
+                    created=0,
+                    model="gpt-4o-mini",
+                    object="chat.completion",
+                    usage=CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+                )
+
+            async def _arun(self, messages, response_format=None, tools=None):
+                return self._run(messages, response_format=response_format, tools=tools)
+
+            @property
+            def token_counter(self):
+                return OpenAITokenCounter(ModelType.GPT_4O_MINI)
+
+            def check_model_config(self):
+                pass
+
+        tk = wikivectors_toolkit(api_key="wv_live_test", base_url=self.base, limit=3)
+        model = FakeCamelModel()
+        agent = ChatAgent(
+            system_message="Verify facts with Wikipedia tools and cite permalinks.",
+            model=model,
+            tools=tk.get_tools(),
+        )
+        resp = agent.step("Who won the 2026 FIFA World Cup?")
+        self.assertEqual(model.calls, 2)
+        self.assertEqual(
+            model.seen_tool_names,
+            [
+                "search_wikipedia",
+                "get_wikipedia_pages",
+                "answer_wikipedia_question",
+                "check_wikipedia_claims",
+                "get_wikipedia_page_facts",
+            ],
+        )
+        self.assertIn("Spain won", resp.msgs[0].content)
+        tool_calls = resp.info.get("tool_calls", [])
+        self.assertEqual(len(tool_calls), 2)
+        self.assertEqual(tool_calls[0].tool_name, "search_wikipedia")
+        self.assertEqual(json.loads(tool_calls[0].result)["results"][0]["title"], "2026 FIFA World Cup")
+        self.assertEqual(tool_calls[1].tool_name, "check_wikipedia_claims")
+        self.assertEqual(json.loads(tool_calls[1].result)["checks"][0]["value"], 1815)
 
 
 if __name__ == "__main__":
