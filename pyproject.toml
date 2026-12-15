@@ -20,6 +20,7 @@ dependencies = []
 
 [project.scripts]
 wikivectors = "wikivectors.cli:main"
+wikivectors-mcp = "wikivectors.mcp_server:main"
 
 [project.optional-dependencies]
 langchain = ["langchain-core>=0.3"]

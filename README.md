@@ -30,6 +30,7 @@ export WIKIVECTORS_KEY=wv_live_...  # WIKIVECTORS_API_KEY is also accepted
 
 ```bash
 uvx wikivectors init                                # auto-configure MCP in installed AI tools (14 tools; --dry-run to preview)
+uvx wikivectors mcp                                 # stdio MCP server (no Node.js needed; works with or without a key)
 uvx wikivectors "who designed the Eiffel Tower"     # or: pipx run wikivectors ...
 wikivectors search "who invented Python" "when was Ada Lovelace born" -n 1   # up to 5 in parallel
 wikivectors search -q "Tokyo" -q "Paris" --quiet    # clean plain text for pipes & agent shells
@@ -588,3 +589,5 @@ Or pass `tools=wikivectors_tools(limit=3)` directly, instantiate `WikiVectorsToo
 ## License
 
 The client is MIT. Wikipedia text is CC BY-SA 4.0: show the `attribution` line, or at least the link, wherever you show the text.
+
+<!-- mcp-name: com.wikivectors/search -->

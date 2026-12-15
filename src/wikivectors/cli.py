@@ -23,8 +23,9 @@ import urllib.parse
 from . import __version__
 from .client import DEFAULT_BASE_URL, WikiVectors, WikiVectorsError, _call, _clean_api_key, _env_key
 from .init import run_init
+from .mcp_server import run_mcp
 
-COMMANDS = ("search", "answer", "page", "facts", "tables", "init")
+COMMANDS = ("search", "answer", "page", "facts", "tables", "init", "mcp")
 GET_KEY = "Get a free key (1,000 searches a month) at https://wikivectors.com/account, then set WIKIVECTORS_KEY."
 NO_KEY_NOTE = "(No key: free tries, 500 an hour. " + GET_KEY + ")"
 
@@ -36,7 +37,7 @@ class NeedsKey(Exception):
 CSV = object()  # _run's "show" for tables --csv: print the CSV as is
 
 
-def main(argv=None, stdout=None, stderr=None, env=None):
+def main(argv=None, stdout=None, stderr=None, env=None, stdin=None):
     """Run the command. Returns the exit code: 0 ok, 1 the API said no, 2 bad usage."""
     argv = list(sys.argv[1:] if argv is None else argv)
     stdout = stdout or _utf8(sys.stdout)
@@ -63,6 +64,8 @@ def main(argv=None, stdout=None, stderr=None, env=None):
         argv = front + argv  # nothing to move them after: let argparse say what's wrong
     if argv and argv[0] == "init":
         return run_init(argv[1:], env=env, stdout=stdout, stderr=stderr)
+    if argv and argv[0] == "mcp":
+        return run_mcp(argv[1:], env=env, stdin=stdin, stdout=stdout, stderr=stderr)
     parser = _parser()
     if not argv:
         parser.print_help(stdout)
@@ -468,7 +471,7 @@ def _parser():
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("--version", action="version", version=f"wikivectors {__version__}")
-    sub = p.add_subparsers(dest="cmd", metavar="{search,answer,page,facts,tables,init}")
+    sub = p.add_subparsers(dest="cmd", metavar="{search,answer,page,facts,tables,init,mcp}")
 
     def cmd(name, help_, what, nargs="+"):
         c = sub.add_parser(name, help=help_, description=help_)
@@ -492,6 +495,7 @@ def _parser():
     tb.add_argument("--table", type=int, help="only table N (1 is the first)")
     tb.add_argument("--csv", action="store_true", help="print one table as CSV (table 1 unless --table); the credit line goes to stderr")
     sub.add_parser("init", help="configure WikiVectors MCP in your installed AI tools (14 tools supported)", add_help=False)
+    sub.add_parser("mcp", help="run the stdio MCP server (for Claude Desktop, Cursor, VS Code, etc.)", add_help=False)
     p.commands = sub.choices
     return p
 
