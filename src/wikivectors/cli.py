@@ -21,7 +21,7 @@ import sys
 import urllib.parse
 
 from . import __version__
-from .client import DEFAULT_BASE_URL, WikiVectors, WikiVectorsError, _call
+from .client import DEFAULT_BASE_URL, WikiVectors, WikiVectorsError, _call, _clean_api_key, _env_key
 from .init import run_init
 
 COMMANDS = ("search", "answer", "page", "facts", "tables", "init")
@@ -82,7 +82,7 @@ def main(argv=None, stdout=None, stderr=None, env=None):
         return code
     stderr.write(errbuf.getvalue())
 
-    key = args.key or env.get("WIKIVECTORS_KEY", "")
+    key = _clean_api_key(args.key) or _env_key(env)
     base = (env.get("WIKIVECTORS_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
     queries = _search_queries(args) if args.cmd == "search" else None
     text = (queries[0] if queries else " ".join(args.words).strip())

@@ -127,9 +127,8 @@ class RetrieverTest(unittest.TestCase):
             self.assertEqual(pa_out["retriever"]["documents"][0].content, PASSAGE["text"])
             self.assertEqual(Fake.calls[-1]["body"], {"query": "who won", "limit": 3})
 
-        # Secret.from_env_var round-trips cleanly via to_dict / from_dict.
+        # Secret.from_env_var round-trips cleanly via to_dict / from_dict (both default dual-env and explicit).
         env_r = WikiVectorsRetriever(
-            api_key=Secret.from_env_var("WIKIVECTORS_KEY"),
             top_k=3,
             base_url=self.base,
             max_age_days=14,

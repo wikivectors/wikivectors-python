@@ -442,17 +442,50 @@ class ClientTest(unittest.TestCase):
 
     def test_key_from_env_and_missing_key(self):
         import os
-        old = os.environ.pop("WIKIVECTORS_KEY", None)
+        old_key = os.environ.pop("WIKIVECTORS_KEY", None)
+        old_api_key = os.environ.pop("WIKIVECTORS_API_KEY", None)
         try:
             with self.assertRaises(ValueError):
                 WikiVectors()
+
             os.environ["WIKIVECTORS_KEY"] = "wv_live_env"
             WikiVectors(base_url=self.base).search("x")
             self.assertEqual(self.last()["auth"], "Bearer wv_live_env")
+
+            # Fallback to WIKIVECTORS_API_KEY when WIKIVECTORS_KEY is unset or blank.
+            os.environ.pop("WIKIVECTORS_KEY", None)
+            os.environ["WIKIVECTORS_API_KEY"] = "wv_live_api_env"
+            WikiVectors(base_url=self.base).search("x")
+            self.assertEqual(self.last()["auth"], "Bearer wv_live_api_env")
+
+            os.environ["WIKIVECTORS_KEY"] = "   "
+            WikiVectors(base_url=self.base).search("x")
+            self.assertEqual(self.last()["auth"], "Bearer wv_live_api_env")
+
+            # WIKIVECTORS_KEY takes precedence over WIKIVECTORS_API_KEY.
+            os.environ["WIKIVECTORS_KEY"] = "wv_live_primary"
+            WikiVectors(base_url=self.base).search("x")
+            self.assertEqual(self.last()["auth"], "Bearer wv_live_primary")
+
+            # Explicit api_key takes precedence over both env vars.
+            WikiVectors(api_key="wv_live_explicit", base_url=self.base).search("x")
+            self.assertEqual(self.last()["auth"], "Bearer wv_live_explicit")
+
+            # Surrounding quotes and leading Bearer prefix are trimmed cleanly.
+            for raw in ('"wv_live_q"', "'wv_live_q'", "Bearer wv_live_q", ' bearer "wv_live_q"\n'):
+                wv_arg = WikiVectors(api_key=raw, base_url=self.base)
+                self.assertEqual(wv_arg.api_key, "wv_live_q")
+                os.environ.pop("WIKIVECTORS_KEY", None)
+                os.environ["WIKIVECTORS_API_KEY"] = raw
+                wv_env = WikiVectors(base_url=self.base)
+                self.assertEqual(wv_env.api_key, "wv_live_q")
         finally:
             os.environ.pop("WIKIVECTORS_KEY", None)
-            if old is not None:
-                os.environ["WIKIVECTORS_KEY"] = old
+            os.environ.pop("WIKIVECTORS_API_KEY", None)
+            if old_key is not None:
+                os.environ["WIKIVECTORS_KEY"] = old_key
+            if old_api_key is not None:
+                os.environ["WIKIVECTORS_API_KEY"] = old_api_key
 
     def test_version_is_set(self):
         self.assertRegex(wikivectors.__version__, r"^\d+\.\d+\.\d+$")

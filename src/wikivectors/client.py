@@ -42,16 +42,16 @@ class WikiVectorsError(Exception):
 class WikiVectors:
     """One client per key. Every method returns the API's JSON as plain dicts and lists.
 
-    api_key defaults to the WIKIVECTORS_KEY environment variable. When we are busy
-    (rate_limited, search_unavailable) a call waits the few seconds the API asks and
-    tries again, up to max_retries times (0 turns it off). Those calls never ran, so
-    a retry is never charged twice.
+    api_key defaults to the WIKIVECTORS_KEY (or WIKIVECTORS_API_KEY) environment variable.
+    When we are busy (rate_limited, search_unavailable) a call waits the few seconds the
+    API asks and tries again, up to max_retries times (0 turns it off). Those calls never
+    ran, so a retry is never charged twice.
     """
 
     def __init__(self, api_key=None, base_url=DEFAULT_BASE_URL, timeout=30, max_retries=2, sleep=time.sleep):
-        self.api_key = api_key or os.environ.get("WIKIVECTORS_KEY", "")
+        self.api_key = _clean_api_key(api_key) or _env_key()
         if not self.api_key:
-            raise ValueError("Pass api_key or set WIKIVECTORS_KEY. Get a free key at https://wikivectors.com/account")
+            raise ValueError("Pass api_key or set WIKIVECTORS_KEY (or WIKIVECTORS_API_KEY). Get a free key at https://wikivectors.com/account")
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.max_retries = max_retries
@@ -450,6 +450,24 @@ def _net_why(reason):
     if isinstance(reason, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
         return "the connection was cut"
     return str(reason).rstrip(".") or type(reason).__name__
+
+
+def _clean_api_key(raw):
+    """Trim whitespace, matching surrounding quotes, and an optional Bearer prefix."""
+    s = (raw or "").strip()
+    if len(s) >= 2 and s[0] in ('"', "'") and s[-1] == s[0]:
+        s = s[1:-1].strip()
+    if s[:7].lower() == "bearer ":
+        s = s[7:].strip()
+    if len(s) >= 2 and s[0] in ('"', "'") and s[-1] == s[0]:
+        s = s[1:-1].strip()
+    return s
+
+
+def _env_key(env=None):
+    """Read WIKIVECTORS_KEY first, then WIKIVECTORS_API_KEY as an alias."""
+    source = os.environ if env is None else env
+    return _clean_api_key(source.get("WIKIVECTORS_KEY")) or _clean_api_key(source.get("WIKIVECTORS_API_KEY"))
 
 
 def _drop_none(d):

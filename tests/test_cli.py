@@ -134,11 +134,13 @@ class CliTest(unittest.TestCase):
         Fake.calls.clear()
         Fake.keyless_reply = None
 
-    def run_cli(self, *argv, key=""):
+    def run_cli(self, *argv, key="", extra_env=None):
         out, err = io.StringIO(), io.StringIO()
         env = {"WIKIVECTORS_BASE_URL": self.base}
         if key:
             env["WIKIVECTORS_KEY"] = key
+        if extra_env:
+            env.update(extra_env)
         code = cli.main(list(argv), stdout=out, stderr=err, env=env)
         return code, out.getvalue(), err.getvalue()
 
@@ -505,6 +507,30 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("[1] Eiffel Tower", out)
         self.assertEqual(err, "")
+
+    def test_cli_accepts_wikivectors_api_key_fallback_and_cleans_quotes(self):
+        code, out, err = self.run_cli(
+            "search", "who designed the Eiffel Tower", "-n", "1",
+            extra_env={"WIKIVECTORS_API_KEY": '  "Bearer wv_live_alias"  '},
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.calls[-1]["path"], "/v1/search")
+        self.assertEqual(Fake.calls[-1]["auth"], "Bearer wv_live_alias")
+
+        code, out, err = self.run_cli(
+            "answer", "who designed the Eiffel Tower",
+            extra_env={"WIKIVECTORS_API_KEY": "wv_live_alias"},
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.calls[-1]["path"], "/v1/answer")
+        self.assertEqual(Fake.calls[-1]["auth"], "Bearer wv_live_alias")
+
+        code, out, err = self.run_cli(
+            "search", "who designed the Eiffel Tower",
+            extra_env={"WIKIVECTORS_KEY": "wv_live_primary", "WIKIVECTORS_API_KEY": "wv_live_alias"},
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.calls[-1]["auth"], "Bearer wv_live_primary")
 
 
 if __name__ == "__main__":

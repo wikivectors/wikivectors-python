@@ -135,7 +135,7 @@ class WikiVectorsRetriever:
         client: Optional[WikiVectors] = None,
     ) -> None:
         if api_key is None:
-            self.api_key: Secret = Secret.from_env_var("WIKIVECTORS_KEY")
+            self.api_key: Secret = Secret.from_env_var(["WIKIVECTORS_KEY", "WIKIVECTORS_API_KEY"])
         elif isinstance(api_key, str):
             self.api_key = Secret.from_token(api_key)
         else:

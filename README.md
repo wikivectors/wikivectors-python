@@ -23,7 +23,7 @@ We tested each one. Full method and data in the linked guides.
 
 ```bash
 pip install wikivectors
-export WIKIVECTORS_KEY=wv_live_...
+export WIKIVECTORS_KEY=wv_live_...  # WIKIVECTORS_API_KEY is also accepted
 ```
 
 ## From your terminal (no key needed)
