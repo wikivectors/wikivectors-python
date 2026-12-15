@@ -30,6 +30,8 @@ export WIKIVECTORS_KEY=wv_live_...
 
 ```bash
 uvx wikivectors "who designed the Eiffel Tower"     # or: pipx run wikivectors ...
+wikivectors search "who invented Python" "when was Ada Lovelace born" -n 1   # up to 5 in parallel
+wikivectors search -q "Tokyo" -q "Paris" --quiet    # clean plain text for pipes & agent shells
 wikivectors page "Ada Lovelace"
 ```
 

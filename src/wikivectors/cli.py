@@ -11,6 +11,7 @@ WIKIVECTORS_KEY (free key, 1,000 searches a month) for everything else.
 """
 
 import argparse
+import concurrent.futures
 import contextlib
 import io
 import json
@@ -45,7 +46,7 @@ def main(argv=None, stdout=None, stderr=None, env=None):
     # `wikivectors --key X answer ...`. Move them after the command word.
     front = []
     while argv:
-        if argv[0] == "--json" or argv[0].startswith("--key="):
+        if argv[0] in ("--json", "--quiet") or argv[0].startswith("--key="):
             front.append(argv.pop(0))
         elif argv[0] == "--key" and len(argv) > 1:
             front += [argv.pop(0), argv.pop(0)]
@@ -80,13 +81,17 @@ def main(argv=None, stdout=None, stderr=None, env=None):
 
     key = args.key or env.get("WIKIVECTORS_KEY", "")
     base = (env.get("WIKIVECTORS_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
-    text = " ".join(args.words).strip()
+    queries = _search_queries(args) if args.cmd == "search" else None
+    text = (queries[0] if queries else " ".join(args.words).strip())
     hint = _command_hint(args.words) if bare else ""
+    if args.cmd == "search" and len(queries) > 5:
+        print(f"wikivectors search: at most 5 queries at once (got {len(queries)}).", file=stderr)
+        return 2
     if not text:
         print(_say_what(args.cmd), file=stderr)
         return 2
     try:
-        data, show = _run(args, text, key, base)
+        data, show = _run(args, text, key, base, queries=queries)
     except NeedsKey as e:
         print(f"wikivectors {args.cmd}{e} needs a key. {GET_KEY}", file=stderr)
         return 2
@@ -117,7 +122,7 @@ def main(argv=None, stdout=None, stderr=None, env=None):
         print(json.dumps(data, ensure_ascii=False, indent=2), file=stdout)
     else:
         print(show(data).rstrip(), file=stdout)
-    if not key:
+    if not key and not args.quiet:
         stdout.flush()
         print(NO_KEY_NOTE, file=stderr)
     if hint:
@@ -247,25 +252,50 @@ def _command_error(parser, argv, err):
     return f"{head} {cmd} options: {listed}. {help_}"
 
 
-def _run(args, text, key, base):
+def _search_queries(args):
+    """Resolve 1-5 search queries from -q/--query flags or quoted multi-word phrases."""
+    out = [q.strip() for q in (getattr(args, "queries", None) or []) if q and q.strip()]
+    words = [w for w in (args.words or []) if w]
+    if words:
+        if not out and len(words) >= 2 and all(any(ch.isspace() for ch in w.strip()) for w in words):
+            out.extend(w.strip() for w in words if w.strip())
+        else:
+            joined = " ".join(words).strip()
+            if joined:
+                out.append(joined)
+    return out
+
+
+def _run_one_search(args, query, key, base):
+    if not key:
+        a = {"query": query}
+        if args.limit is not None:
+            a["limit"] = args.limit
+        if args.max_age_days is not None:
+            a["max_age_days"] = args.max_age_days
+        return _keyless(base, "search_wikipedia", a)["results"]
+    wv = WikiVectors(api_key=key, base_url=base)
+    return wv.search(query, limit=args.limit, max_age_days=args.max_age_days)
+
+
+def _run(args, text, key, base, queries=None):
     """Make the call. Returns (the API's JSON, a function that turns it into text)."""
+    if args.cmd == "search":
+        qs = queries if queries is not None else [text]
+        if len(qs) == 1:
+            return _run_one_search(args, qs[0], key, base), _show_search
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(qs)) as pool:
+            futs = [pool.submit(_run_one_search, args, q, key, base) for q in qs]
+            batches = [{"query": q, "results": f.result()} for q, f in zip(qs, futs)]
+        return batches, _show_multi_search
     if not key:
         if args.cmd in ("answer", "facts", "tables"):
             raise NeedsKey("")
         if args.cmd == "page" and args.full:
             raise NeedsKey(" --full")
-        if args.cmd == "search":
-            a = {"query": text}
-            if args.limit is not None:
-                a["limit"] = args.limit
-            if args.max_age_days is not None:
-                a["max_age_days"] = args.max_age_days
-            return _keyless(base, "search_wikipedia", a)["results"], _show_search
         return _keyless(base, "get_pages", {"titles": [text]})["pages"], _show_pages
 
     wv = WikiVectors(api_key=key, base_url=base)
-    if args.cmd == "search":
-        return wv.search(text, limit=args.limit, max_age_days=args.max_age_days), _show_search
     if args.cmd == "answer":
         return wv.answer(text), _show_answer
     if args.cmd == "page":
@@ -330,6 +360,10 @@ def _show_search(results):
     if not results:
         return "No paragraphs found."
     return "\n\n".join(f"[{i}] {_where(x)}\n{x.get('text', '')}\n{_source(x)}" for i, x in enumerate(results, 1))
+
+
+def _show_multi_search(batches):
+    return "\n\n".join(f"## {b['query']}\n{_show_search(b['results'])}" for b in batches)
 
 
 def _show_answer(a):
@@ -431,14 +465,16 @@ def _parser():
     p.add_argument("--version", action="version", version=f"wikivectors {__version__}")
     sub = p.add_subparsers(dest="cmd", metavar="{search,answer,page,facts,tables}")
 
-    def cmd(name, help_, what):
+    def cmd(name, help_, what, nargs="+"):
         c = sub.add_parser(name, help=help_, description=help_)
-        c.add_argument("words", nargs="+", metavar=what)
+        c.add_argument("words", nargs=nargs, metavar=what)
         c.add_argument("--json", action="store_true", help="print the API's JSON")
         c.add_argument("--key", help="API key (default: WIKIVECTORS_KEY)")
+        c.add_argument("--quiet", action="store_true", help="suppress informational notes on stderr")
         return c
 
-    s = cmd("search", "best-matching paragraphs, each with its link and revision", "QUESTION")
+    s = cmd("search", "best-matching paragraphs, each with its link and revision (up to 5 queries in parallel)", "QUESTION", nargs="*")
+    s.add_argument("-q", "--query", dest="queries", action="append", help="add a query to run in parallel (repeatable, up to 5)")
     s.add_argument("-n", "--limit", type=int, help="how many (1-20; 5 without a key)")
     s.add_argument("--max-age-days", type=int, help="only pages edited in the last N days")
     cmd("answer", "a short answer that cites its paragraphs, or no answer (needs a key)", "QUESTION")

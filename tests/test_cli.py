@@ -475,6 +475,37 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("wikivectors search", out + err)
 
+    def test_multi_query_search_via_repeated_q_flag(self):
+        code, out, err = self.run_cli("search", "-q", "Tokyo", "-q", "Paris", "-n", "2", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(Fake.calls), 2)
+        self.assertEqual({c["body"]["query"] for c in Fake.calls}, {"Tokyo", "Paris"})
+        self.assertTrue(all(c["body"]["limit"] == 2 for c in Fake.calls))
+        i1 = out.index("## Tokyo")
+        i2 = out.index("## Paris")
+        self.assertLess(i1, i2)
+        self.assertNotIn("\x1b[", out)
+
+    def test_multi_query_search_via_quoted_phrases_and_json(self):
+        code, out, err = self.run_cli("search", "who designed the Eiffel Tower", "when was Ada Lovelace born", "--json", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(Fake.calls), 2)
+        data = json.loads(out)
+        self.assertEqual([d["query"] for d in data], ["who designed the Eiffel Tower", "when was Ada Lovelace born"])
+        self.assertEqual(len(data[0]["results"]), 1)
+
+    def test_multi_query_search_rejects_over_five_queries(self):
+        code, out, err = self.run_cli("search", "-q", "a", "-q", "b", "-q", "c", "-q", "d", "-q", "e", "-q", "f", key="wv_live_x")
+        self.assertEqual(code, 2)
+        self.assertEqual(Fake.calls, [])
+        self.assertIn("at most 5", err)
+
+    def test_quiet_suppresses_stderr_no_key_note(self):
+        code, out, err = self.run_cli("search", "who designed the Eiffel Tower", "--quiet")
+        self.assertEqual(code, 0, err)
+        self.assertIn("[1] Eiffel Tower", out)
+        self.assertEqual(err, "")
+
 
 if __name__ == "__main__":
     unittest.main()
