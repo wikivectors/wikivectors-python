@@ -516,6 +516,27 @@ class CliTest(unittest.TestCase):
         self.run_cli("search", "arsenal coach", "--max-age-days", "30", key="wv_live_x")
         self.assertEqual(Fake.calls[-1]["body"], {"query": "arsenal coach", "max_age_days": 30})
 
+    def test_search_no_rerank_and_one_per_page(self):
+        code, _, err = self.run_cli("search", "capital of Australia", "--no-rerank", "--one-per-page", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.calls[-1]["path"], "/v1/search")
+        self.assertEqual(Fake.calls[-1]["body"], {"query": "capital of Australia", "rerank": False, "one_per_page": True})
+
+        code, _, err = self.run_cli("search", "capital of Australia", "--no-rerank", "--one-per-page", "--quiet")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.calls[-1]["path"], "/mcp")
+        self.assertEqual(Fake.calls[-1]["keyless"], "1")
+        self.assertEqual(
+            Fake.calls[-1]["body"]["params"]["arguments"],
+            {"query": "capital of Australia", "rerank": False, "one_per_page": True},
+        )
+
+        out = io.StringIO()
+        code = cli.main(["search", "--help"], stdout=out, stderr=io.StringIO(), env={})
+        self.assertEqual(code, 0)
+        self.assertIn("--no-rerank", out.getvalue())
+        self.assertIn("--one-per-page", out.getvalue())
+
     def test_json_prints_the_raw_api_reply(self):
         code, out, _ = self.run_cli("search", "eiffel", "--json", key="wv_live_x")
         self.assertEqual(code, 0)

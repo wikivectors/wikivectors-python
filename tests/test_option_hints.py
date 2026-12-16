@@ -26,6 +26,7 @@ class OptionHintTest(unittest.TestCase):
 
     def test_camel_case_on_every_python(self):
         self.says(lambda: self.wv.search("x", maxAgeDays=3), "Did you mean max_age_days=")
+        self.says(lambda: self.wv.search("x", onePerPage=True), "Did you mean one_per_page=")
         self.says(lambda: self.wv.facts("Tokyo", asOf="2020-01-01"), "Did you mean as_of=")
         self.says(lambda: self.wv.pages(wikidataIds=["Q42"]), "Did you mean wikidata_ids=")
         self.says(lambda: self.wv.similar(passageId=1), "Did you mean passage_id=")
@@ -46,7 +47,7 @@ class OptionHintTest(unittest.TestCase):
 
     def test_right_names_still_work_and_signatures_stay(self):
         self.assertEqual(list(inspect.signature(WikiVectors.search).parameters),
-                         ["self", "query", "limit", "max_age_days", "min_match"])
+                         ["self", "query", "limit", "max_age_days", "min_match", "rerank", "one_per_page"])
         self.assertEqual(list(inspect.signature(WikiVectors).parameters)[0], "api_key")
         self.assertEqual(WikiVectors.search.__doc__, WikiVectors.search.__wrapped__.__doc__)
         # Real Python errors other than a wrong name pass through as they were.

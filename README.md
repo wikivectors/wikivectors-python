@@ -60,6 +60,7 @@ wikivectors titles "2026 in " -n 10                  # list page titles by prefi
 wikivectors watches                                  # list, add, or delete page change watches
 wikivectors watches add "Ada Lovelace" --callback https://example.com/hook
 wikivectors search "arsenal head coach" -n 3 --max-age-days 30 --json
+wikivectors search "capital of Australia" -n 5 --no-rerank --one-per-page
 ```
 
 For scripts: exit code 0 = found, 1 = the API said no or no such page (the message on stderr says what to try), 2 = a key is needed or the command is wrong.
@@ -81,6 +82,7 @@ for p in wv.search("who won the 2026 FIFA World Cup", limit=3):
 
 ```python
 wv.search("who is the manager of Arsenal", max_age_days=30)  # only pages edited in the last 30 days
+wv.search("capital of Australia", limit=5, rerank=False, one_per_page=True)  # faster hybrid, 1 per page
 wv.answer("who won the 2026 FIFA World Cup")       # short answer + sources, or answered=False
 wv.checks({"alive": "Is Ada Lovelace alive?"}, type="yes_no")  # many typed questions in one call, each cited
 wv.checks([{"name": "born", "question": "Year Ada Lovelace was born?", "type": "number"}])  # value 1815

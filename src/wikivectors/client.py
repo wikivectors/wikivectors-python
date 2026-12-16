@@ -59,14 +59,22 @@ class WikiVectors:
 
     # --- endpoints -------------------------------------------------------
 
-    def search(self, query, limit=None, max_age_days=None, min_match=None):
+    def search(self, query, limit=None, max_age_days=None, min_match=None, rerank=None, one_per_page=None):
         """Best-matching paragraphs, best first (POST /v1/search). Returns the results list.
 
         max_age_days keeps only pages Wikipedia edited in the last N days (fast-changing
-        facts); min_match (0 to 1) drops weak matches. Both filter the top `limit`, so
-        fewer may come back.
+        facts); min_match (0 to 1) drops weak matches. rerank=False skips neural reranking
+        for faster hybrid results (match=None); one_per_page=True keeps only the top
+        passage per Wikipedia page.
         """
-        body = {"query": query, "limit": limit, "max_age_days": max_age_days, "min_match": min_match}
+        body = {
+            "query": query,
+            "limit": limit,
+            "max_age_days": max_age_days,
+            "min_match": min_match,
+            "rerank": rerank,
+            "one_per_page": one_per_page,
+        }
         return self._request("POST", "/v1/search", _drop_none(body))["results"]
 
     def answer(self, query, options=None):

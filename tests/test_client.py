@@ -172,6 +172,12 @@ class ClientTest(unittest.TestCase):
         self.wv.search("who coaches Arsenal", max_age_days=30, min_match=0.5)
         self.assertEqual(self.last()["body"], {"query": "who coaches Arsenal", "max_age_days": 30, "min_match": 0.5})
 
+    def test_search_rerank_and_one_per_page(self):
+        self.wv.search("capital of Australia", rerank=False, one_per_page=True)
+        self.assertEqual(self.last()["body"], {"query": "capital of Australia", "rerank": False, "one_per_page": True})
+        self.wv.search("capital of Australia")
+        self.assertEqual(self.last()["body"], {"query": "capital of Australia"})
+
     def test_answer_with_and_without_options(self):
         self.assertEqual(self.wv.answer("who won")["answer"], "Spain")
         self.assertEqual(self.last()["body"], {"query": "who won"})

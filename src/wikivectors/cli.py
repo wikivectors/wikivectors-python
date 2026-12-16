@@ -436,15 +436,22 @@ def _split_items(flag_items, raw_words):
 
 
 def _run_one_search(args, query, key, base):
+    rerank = False if args.no_rerank else None
+    one_per_page = True if args.one_per_page else None
     if not key:
         a = {"query": query}
         if args.limit is not None:
             a["limit"] = args.limit
         if args.max_age_days is not None:
             a["max_age_days"] = args.max_age_days
+        if rerank is not None:
+            a["rerank"] = rerank
+        if one_per_page is not None:
+            a["one_per_page"] = one_per_page
         return _keyless(base, "search_wikipedia", a)["results"]
     wv = WikiVectors(api_key=key, base_url=base)
-    return wv.search(query, limit=args.limit, max_age_days=args.max_age_days)
+    return wv.search(query, limit=args.limit, max_age_days=args.max_age_days,
+                     rerank=rerank, one_per_page=one_per_page)
 
 
 def _run(args, text, key, base, queries=None, claims=None):
@@ -819,6 +826,8 @@ def _parser():
     s.add_argument("-q", "--query", dest="queries", action="append", help="add a query to run in parallel (repeatable, up to 5)")
     s.add_argument("-n", "--limit", type=int, help="how many (1-20; 5 without a key)")
     s.add_argument("--max-age-days", type=int, help="only pages edited in the last N days")
+    s.add_argument("--no-rerank", action="store_true", help="skip neural reranking for faster hybrid results")
+    s.add_argument("--one-per-page", action="store_true", help="keep only the top passage per Wikipedia page")
     cmd("answer", "a short answer that cites its paragraphs, or no answer (needs a key)", "QUESTION")
     ck = cmd("check", "check 1-10 claims against Wikipedia in parallel (needs a key)", "CLAIM", nargs="*")
     ck.add_argument("-c", "--claim", dest="claims", action="append", help="add a claim to check (repeatable, up to 10)")
