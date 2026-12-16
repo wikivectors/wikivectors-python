@@ -56,6 +56,70 @@ class Fake(BaseHTTPRequestHandler):
         elif "table=99" in self.path:
             self._reply(404, {"error": {"code": "table_not_found", "message": "Tokyo has 4 tables. "
                                         "Ask for table=1 to table=4, or leave table out to get them all."}})
+        elif self.path.startswith("/v1/titles"):
+            if "prefix=Empty" in self.path:
+                return self._reply(200, {"titles": [], "more": False, "request_id": "r_t0"})
+            self._reply(200, {
+                "titles": [
+                    {
+                        "page_id": 100,
+                        "title": "2026 in film",
+                        "description": "Overview of film events in 2026",
+                        "url": "https://en.wikipedia.org/wiki/2026_in_film",
+                        "revision_id": 1391300001,
+                    },
+                    {
+                        "page_id": 101,
+                        "title": "2026 in music",
+                        "url": "https://en.wikipedia.org/wiki/2026_in_music",
+                        "revision_id": 1391300002,
+                    },
+                ],
+                "more": True,
+                "next_offset": 2,
+                "request_id": "r_t1",
+            })
+        elif self.path.startswith("/v1/watches"):
+            self._reply(200, {
+                "watches": [
+                    {
+                        "id": 12,
+                        "page_id": 22,
+                        "title": "Ada Lovelace",
+                        "url": "https://en.wikipedia.org/wiki/Ada_Lovelace",
+                        "callback_url": "https://example.com/hook",
+                        "status": "active",
+                        "created_at": "2026-12-10T10:00:00Z",
+                        "last_sent_at": None,
+                    },
+                    {
+                        "id": 13,
+                        "prefix": "2026 in ",
+                        "callback_url": "https://example.com/prefix",
+                        "status": "active",
+                        "created_at": "2026-12-11T10:00:00Z",
+                        "last_sent_at": "2026-12-15T12:00:00Z",
+                    },
+                    {
+                        "id": 14,
+                        "pattern": "* in film",
+                        "callback_url": "https://example.com/pattern",
+                        "status": "held",
+                        "created_at": "2026-12-12T10:00:00Z",
+                        "last_sent_at": None,
+                    },
+                ],
+                "request_id": "r_w1",
+            })
+        elif self.path == "/v1/keys/agent/req_tok_abc":
+            polls = sum(1 for c in Fake.calls if c.get("path") == "/v1/keys/agent/req_tok_abc")
+            if polls == 1:
+                return self._reply(202, {"status": "pending", "message": "Waiting for approval of code ABCD23."})
+            self._reply(200, {"status": "approved", "key": "wv_live_issued_999", "email": "ada@example.com", "message": "Here is the key."})
+        elif self.path == "/v1/keys/agent/req_pending":
+            self._reply(202, {"status": "pending", "message": "Waiting for ada@example.com to approve code EFGH45."})
+        elif self.path == "/v1/keys/agent/req_denied":
+            self._reply(403, {"status": "denied", "message": "ada@example.com said no. No key was made."})
         elif self.path.startswith("/v1/changes"):
             if "since=empty" in self.path:
                 return self._reply(200, {"changes": [], "next_after": 0, "request_id": "r1"})
@@ -123,6 +187,14 @@ class Fake(BaseHTTPRequestHandler):
                               ]})
         else:
             self._reply(404, {"error": {"code": "not_found", "message": "no"}})
+
+    def do_DELETE(self):
+        Fake.calls.append({"method": "DELETE", "path": self.path, "auth": self.headers.get("Authorization")})
+        if self.path == "/v1/watches/999":
+            return self._reply(404, {"error": {"code": "watch_not_found", "message": "This key has no watch with that id."}})
+        self.send_response(204)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0))
@@ -229,6 +301,31 @@ class Fake(BaseHTTPRequestHandler):
             if body.get("title") == "Lovelace":
                 src["redirected_from"] = "Lovelace"
             self._reply(200, {"source": src, "results": [PASSAGE]})
+        elif self.path == "/v1/watches":
+            watch = {
+                "id": 55,
+                "callback_url": body.get("callback_url"),
+                "secret": "whsec_test_secret_123",
+                "status": "active",
+                "created_at": "2026-12-16T04:00:00Z",
+                "last_sent_at": None,
+            }
+            if body.get("page"):
+                watch.update({"page_id": 22, "title": body["page"], "url": "https://en.wikipedia.org/wiki/Ada_Lovelace"})
+            if body.get("prefix"):
+                watch["prefix"] = body["prefix"]
+            if body.get("pattern"):
+                watch["pattern"] = body["pattern"]
+            self._reply(201, {"watch": watch, "request_id": "r_w2"})
+        elif self.path == "/v1/keys/agent":
+            self._reply(200, {
+                "request": "req_tok_abc",
+                "code": "ABCD23",
+                "poll_url": f"http://127.0.0.1/v1/keys/agent/req_tok_abc",
+                "expires_in": 900,
+                "interval": 0.01,
+                "message": f"We emailed {body.get('email')} an Approve button. Code ABCD23.",
+            })
         elif self.path == "/v1/pages":
             if body.get("titles") == ["Nope"]:
                 return self._reply(200, {"pages": [{"query": "Nope", "found": False}]})
@@ -291,42 +388,19 @@ class CliTest(unittest.TestCase):
             self.assertIn(f'Searched for "{typo} Tokyo"', err)
             self.assertIn(f'Did you mean: wikivectors {cmd} "Tokyo"', err)
 
-    def test_api_only_call_names_say_the_cli_has_no_such_command(self):
-        # `wikivectors titles "Ada Lovelace"` used to search "titles Ada Lovelace".
-        for word, method in (("titles", "titles"), ("watches", "watches")):
-            code, out, err = self.run_cli(word, "Ada Lovelace", key="wv_live_x")
-            self.assertEqual(code, 0, err)
-            self.assertIn(f'Searched for "{word} Ada Lovelace"', err)
-            self.assertIn(f"has no {word} command", err)
-            self.assertIn(f"wv.{method}(", err)
-            self.assertIn(f"https://wikivectors.com/docs#{word}", err)
+    def test_plural_or_close_command_names_say_did_you_mean(self):
         code, out, err = self.run_cli("checks", "Ada Lovelace", key="wv_live_x")
         self.assertEqual(code, 0, err)
         self.assertIn('Did you mean: wikivectors check "Ada Lovelace"', err)
-
-    def test_one_word_command_names_still_search_but_say_so(self):
-        # `wikivectors titles` or `wikivectors pages` alone searched with no word on why.
-        code, out, err = self.run_cli("titles", key="wv_live_x")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(Fake.calls[-1]["body"], {"query": "titles"})
-        self.assertIn('Searched for "titles".', err)
-        self.assertIn("has no titles command", err)
         code, out, err = self.run_cli("pages", key="wv_live_x")
         self.assertEqual(code, 0, err)
         self.assertIn('Searched for "pages".', err)
         self.assertIn("Did you mean: wikivectors page TITLE", err)
 
-    def test_api_only_name_with_flags_says_use_the_sdk(self):
-        # `wikivectors titles --prefix 2026` said "unrecognized arguments: --prefix 2026".
-        code, out, err = self.run_cli("titles", "--prefix", "2026", key="wv_live_x")
-        self.assertEqual(code, 2)
-        self.assertEqual(Fake.calls, [])
-        self.assertNotIn("unrecognized arguments", err)
-        self.assertIn('no "titles" command', err)
-        self.assertIn("wv.titles(", err)
-        self.assertIn("https://wikivectors.com/docs#titles", err)
+    def test_misspelled_command_with_flags_names_right_command(self):
         code, out, err = self.run_cli("serch", "--limit", "3", "Tokyo", key="wv_live_x")
         self.assertEqual(code, 2)
+        self.assertEqual(Fake.calls, [])
         self.assertIn('no "serch" command', err)
         self.assertIn("Did you mean: wikivectors search", err)
 
@@ -804,6 +878,149 @@ class CliTest(unittest.TestCase):
         )
         self.assertEqual(code, 0, err)
         self.assertEqual(Fake.calls[-1]["auth"], "Bearer wv_live_primary")
+
+    def test_titles_prefix_pattern_pagination_empty_validation_and_json(self):
+        code, out, err = self.run_cli("titles", "2026 in ", "-n", "2", "--sort", "newest", "--offset", "0", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        self.assertIn("prefix=2026+in+", Fake.calls[-1]["path"])
+        self.assertIn("sort=newest", Fake.calls[-1]["path"])
+        self.assertIn("limit=2", Fake.calls[-1]["path"])
+        self.assertIn("offset=0", Fake.calls[-1]["path"])
+        self.assertIn("[1] 2026 in film (Overview of film events in 2026)", out)
+        self.assertIn("  https://en.wikipedia.org/wiki/2026_in_film", out)
+        self.assertIn("[2] 2026 in music", out)
+        self.assertIn("Next page: --offset 2", out)
+
+        code, out, err = self.run_cli("titles", "--pattern", "* in film", "-n", "5", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        self.assertIn("pattern=", Fake.calls[-1]["path"])
+
+        code, out, err = self.run_cli("titles", "--prefix", "Empty", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        self.assertIn("No matching titles.", out)
+
+        code, _, err = self.run_cli("titles", "2026 in ", "--pattern", "* in film", key="wv_live_x")
+        self.assertEqual(code, 2)
+        self.assertIn("not both", err)
+
+        code, _, _ = self.run_cli("titles", key="wv_live_x")
+        self.assertEqual(code, 2)
+
+        code, _, err = self.run_cli("titles", "2026 in ")
+        self.assertEqual(code, 2)
+        self.assertIn("WIKIVECTORS_KEY", err)
+
+        code, out, err = self.run_cli("titles", "2026 in ", "--json", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(json.loads(out)["titles"]), 2)
+
+    def test_watches_list_add_delete_validation_and_json(self):
+        code, out, err = self.run_cli("watches", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.calls[-1]["path"], "/v1/watches")
+        self.assertIn("[12] Ada Lovelace (active)", out)
+        self.assertIn("  -> https://example.com/hook", out)
+        self.assertIn('[13] prefix "2026 in " (active)', out)
+        self.assertIn('[14] pattern "* in film" (held)', out)
+
+        code, out, err = self.run_cli("watches", "list", "--json", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(json.loads(out)["watches"]), 3)
+
+        code, out, err = self.run_cli("watches", "add", "Ada Lovelace", "--callback", "https://example.com/hook", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.calls[-1]["body"], {"page": "Ada Lovelace", "callback_url": "https://example.com/hook"})
+        self.assertIn("Watch 55 created for Ada Lovelace", out)
+        self.assertIn("Signing secret (shown once): whsec_test_secret_123", out)
+
+        code, out, err = self.run_cli("watches", "add", "--prefix", "2026 in ", "--callback", "https://example.com/p", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.calls[-1]["body"], {"prefix": "2026 in ", "callback_url": "https://example.com/p"})
+
+        code, out, err = self.run_cli("watches", "add", "--pattern", "* in film", "--callback", "https://example.com/g", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.calls[-1]["body"], {"pattern": "* in film", "callback_url": "https://example.com/g"})
+
+        code, out, err = self.run_cli("watches", "delete", "12", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.calls[-1]["method"], "DELETE")
+        self.assertEqual(Fake.calls[-1]["path"], "/v1/watches/12")
+        self.assertIn("Watch 12 deleted.", out)
+
+        code, out, err = self.run_cli("watches", "rm", "12", "--json", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {"deleted": True, "id": 12})
+
+        code, _, err = self.run_cli("watches", "delete", "999", key="wv_live_x")
+        self.assertEqual(code, 1)
+        self.assertIn("no watch with that id", err.lower())
+
+        code, _, err = self.run_cli("watches", "add", "Ada Lovelace", key="wv_live_x")
+        self.assertEqual(code, 2)
+        self.assertIn("--callback", err)
+
+        code, _, _ = self.run_cli("watches", "add", "--page", "A", "--prefix", "B", "--callback", "https://example.com/h", key="wv_live_x")
+        self.assertEqual(code, 2)
+
+        code, _, _ = self.run_cli("watches", "delete", "abc", key="wv_live_x")
+        self.assertEqual(code, 2)
+
+        code, _, _ = self.run_cli("watches", "bogus", key="wv_live_x")
+        self.assertEqual(code, 2)
+
+        code, _, err = self.run_cli("watches")
+        self.assertEqual(code, 2)
+        self.assertIn("WIKIVECTORS_KEY", err)
+
+    def test_get_key_blocking_nowait_poll_validation_and_json(self):
+        code, out, err = self.run_cli("get-key", "ada@example.com", "--app", "My Script")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.calls[0]["path"], "/v1/keys/agent")
+        self.assertEqual(Fake.calls[0]["body"], {"email": "ada@example.com", "app": "My Script"})
+        self.assertEqual(out.strip(), "wv_live_issued_999")
+        self.assertIn("ABCD23", err)
+        self.assertIn("WIKIVECTORS_KEY", err)
+        self.assertNotIn("wv_live_issued_999", err)
+        self.assertNotIn("No key: free tries", err)
+
+        Fake.calls.clear()
+        code, out, err = self.run_cli("get-key", "ada@example.com", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {"status": "approved", "key": "wv_live_issued_999"})
+
+        Fake.calls.clear()
+        code, out, err = self.run_cli("get-key", "ada@example.com", "--no-wait")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(Fake.calls), 1)
+        self.assertIn("Code: ABCD23", out)
+        self.assertIn("Request: req_tok_abc", out)
+        self.assertIn("--poll req_tok_abc", out)
+
+        code, out, err = self.run_cli("get-key", "ada@example.com", "--no-wait", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["request"], "req_tok_abc")
+
+        code, out, err = self.run_cli("get-key", "--poll", "req_pending")
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("EFGH45", err)
+
+        code, out, err = self.run_cli("get-key", "--poll", "req_pending", "--json")
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out)["status"], "pending")
+
+        code, out, err = self.run_cli("get-key", "--poll", "req_denied")
+        self.assertEqual(code, 1)
+        self.assertIn("said no", err)
+
+        code, _, _ = self.run_cli("get-key")
+        self.assertEqual(code, 2)
+
+        code, _, _ = self.run_cli("get-key", "not-an-email")
+        self.assertEqual(code, 2)
+
+        code, _, _ = self.run_cli("get-key", "ada@example.com", "--poll", "req_tok_abc")
+        self.assertEqual(code, 2)
 
 
 if __name__ == "__main__":

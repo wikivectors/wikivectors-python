@@ -31,6 +31,7 @@ export WIKIVECTORS_KEY=wv_live_...  # WIKIVECTORS_API_KEY is also accepted
 ```bash
 uvx wikivectors init                                # auto-configure MCP in installed AI tools (17 tools; --dry-run to preview)
 uvx wikivectors mcp                                 # stdio MCP server (no Node.js needed; works with or without a key)
+uvx wikivectors get-key you@example.com            # request a free API key via email approval
 uvx wikivectors "who designed the Eiffel Tower"     # or: pipx run wikivectors ...
 wikivectors search "who invented Python" "when was Ada Lovelace born" -n 1   # up to 5 in parallel
 wikivectors search -q "Tokyo" -q "Paris" --quiet    # clean plain text for pipes & agent shells
@@ -41,7 +42,7 @@ wikivectors page "Ada Lovelace"
 
 After `pip install wikivectors`, if your shell says `wikivectors` is not found (pip's Scripts folder is not on PATH, common on Windows), use `python -m wikivectors ...` instead (0.14.11+).
 
-With no key, `search` and `page` work: 500 free tries an hour. Set `WIKIVECTORS_KEY` for the rest:
+With no key, `search`, `page`, and `get-key` work (`search` and `page`: 500 free tries an hour). Set `WIKIVECTORS_KEY` for the rest:
 
 ```bash
 wikivectors answer "who won the 2026 FIFA World Cup"  # short answer + its sources
@@ -55,6 +56,9 @@ wikivectors page "Joe Biden" --as-of 2020-06-01      # the page as it was that d
 wikivectors identify "Michael Jordan" --hint "professor"  # disambiguate a name
 wikivectors similar "Ada Lovelace" -n 5              # pages most like a page or --passage-id
 wikivectors changes --prefix "2026 in " -n 10        # recent Wikipedia edits in our index
+wikivectors titles "2026 in " -n 10                  # list page titles by prefix or * pattern
+wikivectors watches                                  # list, add, or delete page change watches
+wikivectors watches add "Ada Lovelace" --callback https://example.com/hook
 wikivectors search "arsenal head coach" -n 3 --max-age-days 30 --json
 ```
 

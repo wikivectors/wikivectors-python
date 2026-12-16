@@ -9,8 +9,11 @@
     wikivectors identify "Michael Jordan" --hint "professor"
     wikivectors similar "Ada Lovelace"
     wikivectors changes --prefix "2026 in "
+    wikivectors titles "2026 in "
+    wikivectors watches
+    wikivectors get-key ada@example.com
 
-With no key, search and page still work: free tries, 500 an hour. Set
+With no key, search, page, and get-key still work: free tries, 500 an hour. Set
 WIKIVECTORS_KEY (free key, 1,000 searches a month) for everything else.
 """
 
@@ -25,13 +28,17 @@ import sys
 import urllib.parse
 
 from . import __version__
-from .client import DEFAULT_BASE_URL, WikiVectors, WikiVectorsError, _call, _clean_api_key, _env_key
+from .client import DEFAULT_BASE_URL, WikiVectors, WikiVectorsError, _call, _clean_api_key, _env_key, request_key
 from .init import run_init
 from .mcp_server import run_mcp
 
-COMMANDS = ("search", "answer", "check", "page", "facts", "tables", "identify", "similar", "changes", "init", "mcp")
+COMMANDS = (
+    "search", "answer", "check", "page", "facts", "tables",
+    "identify", "similar", "changes", "titles", "watches", "get-key", "init", "mcp",
+)
 GET_KEY = "Get a free key (1,000 searches a month) at https://wikivectors.com/account, then set WIKIVECTORS_KEY."
 NO_KEY_NOTE = "(No key: free tries, 500 an hour. " + GET_KEY + ")"
+WATCH_DELETE_ACTIONS = ("delete", "remove", "rm")
 
 
 class NeedsKey(Exception):
@@ -93,7 +100,8 @@ def main(argv=None, stdout=None, stderr=None, env=None, stdin=None):
     base = (env.get("WIKIVECTORS_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
     queries = _split_items(getattr(args, "queries", None), args.words) if args.cmd == "search" else None
     claims = _split_items(getattr(args, "claims", None), args.words) if args.cmd == "check" else None
-    text = (queries[0] if queries else claims[0] if claims else " ".join(args.words).strip())
+    raw_joined = " ".join(args.words)
+    text = (queries[0] if queries else claims[0] if claims else raw_joined.strip())
     hint = _command_hint(args.words) if bare else ""
     if args.cmd == "search" and len(queries) > 5:
         print(f"wikivectors search: at most 5 queries at once (got {len(queries)}).", file=stderr)
@@ -115,9 +123,119 @@ def main(argv=None, stdout=None, stderr=None, env=None, stdin=None):
         if not text and args.passage_id is None:
             print('wikivectors similar: say which page or pass --passage-id N, e.g. wikivectors similar "Ada Lovelace"', file=stderr)
             return 2
+    elif args.cmd == "titles":
+        pos_prefix = raw_joined if any(w.strip() for w in args.words) else None
+        if args.prefix is not None and pos_prefix is not None:
+            print("wikivectors titles: pass a prefix once (positional or --prefix), not both.", file=stderr)
+            return 2
+        prefix = args.prefix if args.prefix is not None else pos_prefix
+        if prefix is not None and args.pattern is not None:
+            print("wikivectors titles: pass a prefix or --pattern, not both.", file=stderr)
+            return 2
+        if (prefix is None or not prefix.strip()) and (args.pattern is None or not args.pattern.strip()):
+            print(_say_what("titles"), file=stderr)
+            return 2
+        args.resolved_prefix = prefix
+    elif args.cmd == "watches":
+        sub_cmd = args.words[0].lower() if args.words else "list"
+        args.watch_sub = sub_cmd
+        if sub_cmd == "list":
+            if len(args.words) > 1 or args.callback or args.page or args.prefix is not None or args.pattern is not None:
+                print("wikivectors watches list: takes no target or --callback flags. For adding, use `wikivectors watches add ...`.", file=stderr)
+                return 2
+        elif sub_cmd == "add":
+            rest = " ".join(args.words[1:]).strip()
+            page = args.page or (rest or None)
+            if args.page and rest:
+                print("wikivectors watches add: pass the page title once (positional or --page), not both.", file=stderr)
+                return 2
+            targets = [v for v in (page, args.prefix, args.pattern) if v is not None and v != ""]
+            if len(targets) != 1:
+                print("wikivectors watches add: pass exactly one of --page, --prefix, or --pattern.", file=stderr)
+                return 2
+            if not args.callback:
+                print("wikivectors watches add: pass --callback <https://url>.", file=stderr)
+                return 2
+            args.resolved_page = page
+        elif sub_cmd in WATCH_DELETE_ACTIONS:
+            if len(args.words) != 2 or not args.words[1].isdigit() or int(args.words[1]) < 1:
+                print("wikivectors watches delete: pass a numeric watch ID, e.g. wikivectors watches delete 12", file=stderr)
+                return 2
+            args.watch_id = int(args.words[1])
+        else:
+            print(f'wikivectors watches: unknown subcommand "{args.words[0]}". Use list, add, or delete.', file=stderr)
+            return 2
+    elif args.cmd == "get-key":
+        if args.poll and text:
+            print("wikivectors get-key: pass either an email address or --poll <request>, not both.", file=stderr)
+            return 2
+        if args.poll and args.no_wait:
+            print("wikivectors get-key: pass either --no-wait or --poll <request>, not both.", file=stderr)
+            return 2
+        if args.wait is not None and args.wait < 1:
+            print(f'wikivectors get-key: invalid --wait value "{args.wait}".', file=stderr)
+            return 2
+        if not args.poll:
+            if not text:
+                print(_say_what("get-key"), file=stderr)
+                return 2
+            if "@" not in text:
+                print(f"wikivectors get-key: enter a valid email address, e.g. wikivectors get-key {EXAMPLE['get-key']}", file=stderr)
+                return 2
     elif args.cmd != "changes" and not text:
         print(_say_what(args.cmd), file=stderr)
         return 2
+
+    if args.cmd == "get-key":
+        try:
+            if args.no_wait:
+                _, start = _call("POST", base + "/v1/keys/agent", {"email": text, "app": args.app}, 30)
+                if args.json:
+                    print(json.dumps(start, ensure_ascii=False, indent=2), file=stdout)
+                else:
+                    print(
+                        f"Code: {start['code']}\nRequest: {start['request']}\n"
+                        f"Check your email and approve code {start['code']}, then run:\n"
+                        f"  wikivectors get-key --poll {start['request']}",
+                        file=stdout,
+                    )
+                return 0
+            if args.poll:
+                poll_url = base + "/v1/keys/agent/" + urllib.parse.quote(args.poll, safe="")
+                _, res = _call("GET", poll_url, None, 30, raw=True)
+                if (res or {}).get("status") == "approved" and res.get("key"):
+                    if args.json:
+                        print(json.dumps(res, ensure_ascii=False, indent=2), file=stdout)
+                    else:
+                        print(res["key"], file=stdout)
+                        if not args.quiet:
+                            print('Key ready (1,000 free searches a month). Set it with:\n  export WIKIVECTORS_KEY="<key printed above>"', file=stderr)
+                    return 0
+                if args.json and isinstance(res, dict):
+                    print(json.dumps(res, ensure_ascii=False, indent=2), file=stdout)
+                else:
+                    print(f"wikivectors get-key: {(res or {}).get('message') or 'No key was made.'}", file=stderr)
+                return 1
+            issued = request_key(
+                text,
+                args.app,
+                on_code=lambda code, msg: print(msg or f"Check your email and approve code {code}.", file=stderr),
+                base_url=base,
+                wait=args.wait,
+            )
+            if args.json:
+                print(json.dumps({"status": "approved", "key": issued}, ensure_ascii=False, indent=2), file=stdout)
+            else:
+                print(issued, file=stdout)
+                if not args.quiet:
+                    print('Key ready (1,000 free searches a month). Set it with:\n  export WIKIVECTORS_KEY="<key printed above>"', file=stderr)
+            return 0
+        except WikiVectorsError as e:
+            print(f"wikivectors: {_cli_message(e, text)}", file=stderr)
+            return 1
+        except OSError as e:
+            print(f"wikivectors: can't reach {base}: {e}", file=stderr)
+            return 1
     try:
         data, show = _run(args, text, key, base, queries=queries, claims=claims)
     except NeedsKey as e:
@@ -159,15 +277,15 @@ def main(argv=None, stdout=None, stderr=None, env=None, stdin=None):
     return 0
 
 
-# API calls the command line does not have: name the SDK call instead of
-# quietly searching for "similar Ada Lovelace".
-API_ONLY = ("titles", "watches")
+# API calls the command line does not have (currently none).
+API_ONLY = ()
 
 
 WHAT = {
     "search": "QUESTION", "answer": "QUESTION", "check": "CLAIM",
     "page": "TITLE", "facts": "TITLE", "tables": "TITLE",
-    "identify": "NAME", "similar": "TITLE", "changes": "TITLE", "init": "",
+    "identify": "NAME", "similar": "TITLE", "changes": "TITLE",
+    "titles": "PREFIX", "watches": "SUBCOMMAND", "get-key": "EMAIL", "init": "",
 }
 COMMAND_LIST = "Commands: " + ", ".join(COMMANDS) + "."
 
@@ -222,7 +340,9 @@ EXAMPLE = {
     "check": '"Ada Lovelace was born in 1815"', "page": '"Ada Lovelace"',
     "facts": "Tokyo", "tables": '"List of tallest buildings"',
     "identify": '"Michael Jordan" --hint "professor"', "similar": '"Ada Lovelace"',
-    "changes": '--prefix "2026 in "',
+    "changes": '--prefix "2026 in "', "titles": '"2026 in "',
+    "watches": 'add "Ada Lovelace" --callback https://example.com/hook',
+    "get-key": "ada@example.com",
 }
 
 
@@ -234,6 +354,10 @@ def _say_what(cmd):
         what = "what claim to check"
     elif kind == "NAME":
         what = "what name to look up"
+    elif kind == "PREFIX":
+        what = "a title prefix or --pattern"
+    elif kind == "EMAIL":
+        what = "your email address"
     else:
         what = "which page"
     return f"wikivectors {cmd}: say {what}, e.g. wikivectors {cmd} {EXAMPLE[cmd]}"
@@ -334,7 +458,7 @@ def _run(args, text, key, base, queries=None, claims=None):
             batches = [{"query": q, "results": f.result()} for q, f in zip(qs, futs)]
         return batches, _show_multi_search
     if not key:
-        if args.cmd in ("answer", "check", "facts", "tables", "identify", "similar", "changes"):
+        if args.cmd in ("answer", "check", "facts", "tables", "identify", "similar", "changes", "titles", "watches"):
             raise NeedsKey("")
         if args.cmd == "page" and (args.full or args.as_of):
             raise NeedsKey(" --full" if args.full else " --as-of")
@@ -360,6 +484,17 @@ def _run(args, text, key, base, queries=None, claims=None):
         pages = list(args.pages or []) + ([text] if text else [])
         return wv.changes(pages=pages or None, prefix=args.prefix, pattern=args.pattern,
                           since=args.since, after=args.after, limit=args.limit), _show_changes
+    if args.cmd == "titles":
+        return wv.titles(prefix=args.resolved_prefix, pattern=args.pattern, sort=args.sort,
+                         limit=args.limit, offset=args.offset), _show_titles
+    if args.cmd == "watches":
+        if args.watch_sub == "list":
+            return wv.watches(), _show_watches
+        if args.watch_sub == "add":
+            return wv.watch(args.callback, page=args.resolved_page, prefix=args.prefix,
+                            pattern=args.pattern), _show_watch_created
+        wv.unwatch(args.watch_id)
+        return {"deleted": True, "id": args.watch_id}, lambda _: f"Watch {args.watch_id} deleted."
     return wv.facts(text, as_of=args.as_of), _show_facts
 
 
@@ -536,6 +671,56 @@ def _show_changes(r):
     return body
 
 
+def _show_titles(r):
+    items = r.get("titles") or []
+    if not items:
+        return "No matching titles."
+    out = []
+    for i, t in enumerate(items, 1):
+        desc = f" ({t['description']})" if t.get("description") else ""
+        link = t.get("url") or ""
+        out.append(f"[{i}] {t.get('title', '')}{desc}\n  {link}" if link else f"[{i}] {t.get('title', '')}{desc}")
+    body = "\n\n".join(out)
+    if r.get("more") and r.get("next_offset") is not None:
+        body += f"\n\nNext page: --offset {r['next_offset']}"
+    return body
+
+
+def _watch_target(w):
+    if w.get("title"):
+        return w["title"]
+    if w.get("prefix"):
+        return f'prefix "{w["prefix"]}"'
+    if w.get("pattern"):
+        return f'pattern "{w["pattern"]}"'
+    return f"page {w.get('page_id', '')}".strip()
+
+
+def _show_watches(r):
+    items = r.get("watches") or []
+    if not items:
+        return "No watches."
+    out = []
+    for w in items:
+        lines = [f"[{w.get('id')}] {_watch_target(w)} ({w.get('status') or 'active'})",
+                 f"  -> {w.get('callback_url', '')}"]
+        if w.get("last_sent_at"):
+            lines.append(f"  last sent {str(w['last_sent_at'])[:19].replace('T', ' ')}")
+        if w.get("failing_since"):
+            lines.append(f"  failing since {str(w['failing_since'])[:19].replace('T', ' ')}")
+        out.append("\n".join(lines))
+    return "\n\n".join(out)
+
+
+def _show_watch_created(r):
+    w = (r or {}).get("watch") or r or {}
+    lines = [f"Watch {w.get('id')} created for {_watch_target(w)} ({w.get('status') or 'active'})",
+             f"  -> {w.get('callback_url', '')}"]
+    if w.get("secret"):
+        lines.append(f"  Signing secret (shown once): {w['secret']}")
+    return "\n".join(lines)
+
+
 def _show_pages(pages):
     out = []
     for p in pages:
@@ -614,12 +799,13 @@ def _parser():
                '  wikivectors check "Ada Lovelace was born in 1815" "The Eiffel Tower is in Lyon"\n'
                '  wikivectors page "Ada Lovelace"\n  wikivectors facts Tokyo\n  wikivectors tables "List of tallest buildings"\n'
                '  wikivectors identify "Michael Jordan" --hint "professor"\n  wikivectors similar "Ada Lovelace"\n'
-               '  wikivectors changes --prefix "2026 in "\n\n'
-               "No key: search and page work, 500 free tries an hour.\n" + GET_KEY,
+               '  wikivectors changes --prefix "2026 in "\n  wikivectors titles "2026 in "\n'
+               '  wikivectors watches\n  wikivectors get-key ada@example.com\n\n'
+               "No key: search, page, and get-key work, 500 free tries an hour.\n" + GET_KEY,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("--version", action="version", version=f"wikivectors {__version__}")
-    sub = p.add_subparsers(dest="cmd", metavar="{search,answer,check,page,facts,tables,identify,similar,changes,init,mcp}")
+    sub = p.add_subparsers(dest="cmd", metavar="{search,answer,check,page,facts,tables,identify,similar,changes,titles,watches,get-key,init,mcp}")
 
     def cmd(name, help_, what, nargs="+"):
         c = sub.add_parser(name, help=help_, description=help_)
@@ -661,6 +847,22 @@ def _parser():
     chg.add_argument("--since", help="changes since an RFC3339 time or YYYY-MM-DD")
     chg.add_argument("--after", type=int, help="page on after a change_id (next_after)")
     chg.add_argument("-n", "--limit", type=int, help="how many changes (1-500, default 100)")
+    tit = cmd("titles", "list Wikipedia page titles by prefix or * pattern (needs a key)", "PREFIX", nargs="*")
+    tit.add_argument("--prefix", help="match titles starting with PREFIX (trailing space counts)")
+    tit.add_argument("--pattern", help="match titles with * wildcards, e.g. \"* in film\"")
+    tit.add_argument("--sort", choices=("popular", "newest", "title"), help="sort order (default: popular)")
+    tit.add_argument("-n", "--limit", type=int, help="how many titles (1-100, default 10)")
+    tit.add_argument("--offset", type=int, help="skip this many titles (for paging)")
+    wt = cmd("watches", "list, add, or delete page change webhook watches (needs a key)", "SUBCOMMAND", nargs="*")
+    wt.add_argument("--callback", help="public https:// webhook URL (for add)")
+    wt.add_argument("--page", help="watch one Wikipedia page (for add)")
+    wt.add_argument("--prefix", help="watch pages starting with PREFIX (for add)")
+    wt.add_argument("--pattern", help="watch pages matching * pattern (for add)")
+    gk = cmd("get-key", "request a free API key via email approval (no key needed)", "EMAIL", nargs="*")
+    gk.add_argument("--app", default="WikiVectors CLI", help="app label shown in the approval email")
+    gk.add_argument("--wait", type=int, default=900, help="max seconds to wait for approval (default: 900)")
+    gk.add_argument("--no-wait", action="store_true", help="start request and print code + --poll command immediately")
+    gk.add_argument("--poll", help="check an in-progress request once")
     sub.add_parser("init", help="configure WikiVectors MCP in your installed AI tools (17 tools supported)", add_help=False)
     sub.add_parser("mcp", help="run the stdio MCP server (for Claude Desktop, Cursor, VS Code, etc.)", add_help=False)
     p.commands = sub.choices
