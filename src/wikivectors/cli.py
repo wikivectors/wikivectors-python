@@ -2,9 +2,13 @@
 
     uvx wikivectors "who designed the Eiffel Tower"
     wikivectors answer "who won the 2026 FIFA World Cup"
+    wikivectors check "Ada Lovelace was born in 1815"
     wikivectors page "Ada Lovelace"
     wikivectors facts Tokyo
     wikivectors tables "List of tallest buildings"
+    wikivectors identify "Michael Jordan" --hint "professor"
+    wikivectors similar "Ada Lovelace"
+    wikivectors changes --prefix "2026 in "
 
 With no key, search and page still work: free tries, 500 an hour. Set
 WIKIVECTORS_KEY (free key, 1,000 searches a month) for everything else.
@@ -25,7 +29,7 @@ from .client import DEFAULT_BASE_URL, WikiVectors, WikiVectorsError, _call, _cle
 from .init import run_init
 from .mcp_server import run_mcp
 
-COMMANDS = ("search", "answer", "page", "facts", "tables", "init", "mcp")
+COMMANDS = ("search", "answer", "check", "page", "facts", "tables", "identify", "similar", "changes", "init", "mcp")
 GET_KEY = "Get a free key (1,000 searches a month) at https://wikivectors.com/account, then set WIKIVECTORS_KEY."
 NO_KEY_NOTE = "(No key: free tries, 500 an hour. " + GET_KEY + ")"
 
@@ -87,17 +91,35 @@ def main(argv=None, stdout=None, stderr=None, env=None, stdin=None):
 
     key = _clean_api_key(args.key) or _env_key(env)
     base = (env.get("WIKIVECTORS_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
-    queries = _search_queries(args) if args.cmd == "search" else None
-    text = (queries[0] if queries else " ".join(args.words).strip())
+    queries = _split_items(getattr(args, "queries", None), args.words) if args.cmd == "search" else None
+    claims = _split_items(getattr(args, "claims", None), args.words) if args.cmd == "check" else None
+    text = (queries[0] if queries else claims[0] if claims else " ".join(args.words).strip())
     hint = _command_hint(args.words) if bare else ""
     if args.cmd == "search" and len(queries) > 5:
         print(f"wikivectors search: at most 5 queries at once (got {len(queries)}).", file=stderr)
         return 2
-    if not text:
+    if args.cmd == "check":
+        if len(claims) > 10:
+            print(f"wikivectors check: at most 10 claims at once (got {len(claims)}).", file=stderr)
+            return 2
+        if not claims:
+            print(_say_what("check"), file=stderr)
+            return 2
+        if args.type == "choice" and len(args.options or []) < 2:
+            print("wikivectors check: --type choice needs at least 2 --option values.", file=stderr)
+            return 2
+    elif args.cmd == "similar":
+        if bool(text) and args.passage_id is not None:
+            print("wikivectors similar: pass a page title or --passage-id, not both.", file=stderr)
+            return 2
+        if not text and args.passage_id is None:
+            print('wikivectors similar: say which page or pass --passage-id N, e.g. wikivectors similar "Ada Lovelace"', file=stderr)
+            return 2
+    elif args.cmd != "changes" and not text:
         print(_say_what(args.cmd), file=stderr)
         return 2
     try:
-        data, show = _run(args, text, key, base, queries=queries)
+        data, show = _run(args, text, key, base, queries=queries, claims=claims)
     except NeedsKey as e:
         print(f"wikivectors {args.cmd}{e} needs a key. {GET_KEY}", file=stderr)
         return 2
@@ -139,10 +161,14 @@ def main(argv=None, stdout=None, stderr=None, env=None, stdin=None):
 
 # API calls the command line does not have: name the SDK call instead of
 # quietly searching for "similar Ada Lovelace".
-API_ONLY = ("similar", "identify", "titles", "changes", "checks", "watches")
+API_ONLY = ("titles", "watches")
 
 
-WHAT = {"search": "QUESTION", "answer": "QUESTION", "page": "TITLE", "facts": "TITLE", "tables": "TITLE", "init": ""}
+WHAT = {
+    "search": "QUESTION", "answer": "QUESTION", "check": "CLAIM",
+    "page": "TITLE", "facts": "TITLE", "tables": "TITLE",
+    "identify": "NAME", "similar": "TITLE", "changes": "TITLE", "init": "",
+}
 COMMAND_LIST = "Commands: " + ", ".join(COMMANDS) + "."
 
 
@@ -193,12 +219,23 @@ def _usage_note(first, argv, bare):
 
 EXAMPLE = {
     "search": '"who designed the Eiffel Tower"', "answer": '"who designed the Eiffel Tower"',
-    "page": '"Ada Lovelace"', "facts": "Tokyo", "tables": '"List of tallest buildings"',
+    "check": '"Ada Lovelace was born in 1815"', "page": '"Ada Lovelace"',
+    "facts": "Tokyo", "tables": '"List of tallest buildings"',
+    "identify": '"Michael Jordan" --hint "professor"', "similar": '"Ada Lovelace"',
+    "changes": '--prefix "2026 in "',
 }
 
 
 def _say_what(cmd):
-    what = "what to look for" if WHAT[cmd] == "QUESTION" else "which page"
+    kind = WHAT[cmd]
+    if kind == "QUESTION":
+        what = "what to look for"
+    elif kind == "CLAIM":
+        what = "what claim to check"
+    elif kind == "NAME":
+        what = "what name to look up"
+    else:
+        what = "which page"
     return f"wikivectors {cmd}: say {what}, e.g. wikivectors {cmd} {EXAMPLE[cmd]}"
 
 
@@ -260,10 +297,10 @@ def _command_error(parser, argv, err):
     return f"{head} {cmd} options: {listed}. {help_}"
 
 
-def _search_queries(args):
-    """Resolve 1-5 search queries from -q/--query flags or quoted multi-word phrases."""
-    out = [q.strip() for q in (getattr(args, "queries", None) or []) if q and q.strip()]
-    words = [w for w in (args.words or []) if w]
+def _split_items(flag_items, raw_words):
+    """Resolve 1-N items from repeatable flag values or quoted multi-word phrases."""
+    out = [q.strip() for q in (flag_items or []) if q and q.strip()]
+    words = [w for w in (raw_words or []) if w]
     if words:
         if not out and len(words) >= 2 and all(any(ch.isspace() for ch in w.strip()) for w in words):
             out.extend(w.strip() for w in words if w.strip())
@@ -286,7 +323,7 @@ def _run_one_search(args, query, key, base):
     return wv.search(query, limit=args.limit, max_age_days=args.max_age_days)
 
 
-def _run(args, text, key, base, queries=None):
+def _run(args, text, key, base, queries=None, claims=None):
     """Make the call. Returns (the API's JSON, a function that turns it into text)."""
     if args.cmd == "search":
         qs = queries if queries is not None else [text]
@@ -297,21 +334,32 @@ def _run(args, text, key, base, queries=None):
             batches = [{"query": q, "results": f.result()} for q, f in zip(qs, futs)]
         return batches, _show_multi_search
     if not key:
-        if args.cmd in ("answer", "facts", "tables"):
+        if args.cmd in ("answer", "check", "facts", "tables", "identify", "similar", "changes"):
             raise NeedsKey("")
-        if args.cmd == "page" and args.full:
-            raise NeedsKey(" --full")
+        if args.cmd == "page" and (args.full or args.as_of):
+            raise NeedsKey(" --full" if args.full else " --as-of")
         return _keyless(base, "get_pages", {"titles": [text]})["pages"], _show_pages
 
     wv = WikiVectors(api_key=key, base_url=base)
     if args.cmd == "answer":
         return wv.answer(text), _show_answer
+    if args.cmd == "check":
+        payload = [{"question": q, **({"options": args.options} if args.options else {})} for q in (claims or [text])]
+        return wv.checks(payload, type=args.type), _show_checks
     if args.cmd == "page":
-        return wv.pages(text, full=args.full), _show_pages
+        return wv.pages(text, full=args.full, as_of=args.as_of), _show_pages
     if args.cmd == "tables":
         if args.csv:
             return wv.table_csv(text, table=args.table or 1), CSV
         return wv.tables(text, table=args.table), lambda t: _show_tables(t, args.rows)
+    if args.cmd == "identify":
+        return wv.identify(text, hint=args.hint, kind=args.kind), _show_identify
+    if args.cmd == "similar":
+        return wv.similar(title=text or None, passage_id=args.passage_id, limit=args.limit), _show_similar
+    if args.cmd == "changes":
+        pages = list(args.pages or []) + ([text] if text else [])
+        return wv.changes(pages=pages or None, prefix=args.prefix, pattern=args.pattern,
+                          since=args.since, after=args.after, limit=args.limit), _show_changes
     return wv.facts(text, as_of=args.as_of), _show_facts
 
 
@@ -391,6 +439,103 @@ def _show_answer(a):
     return out
 
 
+def _show_checks(r):
+    out = []
+    for i, c in enumerate(r.get("checks") or [], 1):
+        if not c.get("answered"):
+            reason = c.get("no_answer_reason")
+            verdict = f"No answer ({reason})" if reason else "No answer"
+        else:
+            val = c.get("value")
+            if isinstance(val, bool):
+                verdict = "True" if val else "False"
+            elif val is not None and str(val) != "":
+                verdict = str(val)
+            else:
+                verdict = c.get("answer") or "Answered"
+        lines = [f"[{i}] {verdict} — {c.get('question', '')}"]
+        detail = (c.get("detail") or "").strip()
+        ans = (c.get("answer") or "").strip()
+        if detail:
+            lines.append(f"  {detail}")
+        elif ans and ans.lower() not in (verdict.lower(), "yes", "no"):
+            lines.append(f"  {ans}")
+        srcs = c.get("sources") or []
+        if srcs:
+            lines.append("  Sources:")
+            for j, s in enumerate(srcs, 1):
+                sec = f" › {s['section']}" if s.get("section") else ""
+                lines.append(f"    [{s.get('ref', j)}] {s.get('title', '')}{sec}  {_source(s)}")
+        out.append("\n".join(lines))
+    return "\n\n".join(out) or "No checks."
+
+
+def _show_identify(r):
+    m = r.get("match")
+    if not m:
+        return f"{(r.get('query') or {}).get('name', '')}: no match found."
+    status = "sure" if r.get("sure") else "ambiguous"
+    head = m.get("title", "") + (f" ({m['description']})" if m.get("description") else "") + f" [{status}]"
+    parts = [head]
+    if m.get("wikidata_id"):
+        parts.append(f"Wikidata: {m['wikidata_id']}")
+    if m.get("text"):
+        parts.append(m["text"])
+    parts.append(_source(m))
+    others = [c for c in (r.get("candidates") or []) if c.get("page_id") != m.get("page_id")]
+    if others:
+        parts.append("")
+        parts.append("Other candidates:")
+        for c in others:
+            desc = f" ({c['description']})" if c.get("description") else ""
+            parts.append(f"  {c.get('title', '')}{desc} — {_source(c)}")
+    return "\n".join(parts)
+
+
+def _show_similar(r):
+    src = r.get("source") or {}
+    head = f"Similar to {src.get('title', '')}"
+    if src.get("redirected_from"):
+        head += f" (redirected from {src['redirected_from']})"
+    return f"{head}\n\n{_show_search(r.get('results') or [])}"
+
+
+def _show_changes(r):
+    items = r.get("changes") or []
+    if not items:
+        return "No changes found."
+    marks = {"added": "+", "changed": "~", "removed": "-"}
+    out = []
+    for i, ch in enumerate(items, 1):
+        kind = ch.get("kind") or "edited"
+        if ch.get("old_title"):
+            kind += f", from {ch['old_title']}"
+        ts = (ch.get("changed_at") or ch.get("recorded_at") or "")[:16].replace("T", " ")
+        head = f"[{i}] {ch.get('title', '')} ({kind})" + (f" — {ts}" if ts else "")
+        lines = [head]
+        paras = ch.get("paragraphs") or []
+        for p in paras[:3]:
+            mark = marks.get(p.get("kind"), "~")
+            sec = f"[{p['section']}] " if p.get("section") else ""
+            txt = " ".join((p.get("text") or "").split())
+            if len(txt) > 180:
+                txt = txt[:177] + "..."
+            lines.append(f"  {mark} {sec}{txt}")
+        extra = max(0, len(paras) - 3) + (ch.get("paragraphs_more") or 0)
+        if extra:
+            lines.append(f"  (+{extra} more paragraphs)")
+        elif not paras and ch.get("text_changed") is False:
+            lines.append("  (no paragraph text changed)")
+        link = ch.get("diff_url") or ch.get("url") or ""
+        if link:
+            lines.append(f"  {link}")
+        out.append("\n".join(lines))
+    body = "\n\n".join(out)
+    if r.get("next_after"):
+        body += f"\n\nNext page: --after {r['next_after']}"
+    return body
+
+
 def _show_pages(pages):
     out = []
     for p in pages:
@@ -466,12 +611,15 @@ def _parser():
         prog="wikivectors",
         description="Fresh English Wikipedia from your terminal: cited paragraphs, answers, pages, infobox facts and tables.",
         epilog='Examples:\n  wikivectors init --dry-run\n  wikivectors search "who designed the Eiffel Tower"\n  wikivectors answer "who won the 2026 FIFA World Cup"\n'
-               '  wikivectors page "Ada Lovelace"\n  wikivectors facts Tokyo\n  wikivectors tables "List of tallest buildings"\n\n'
+               '  wikivectors check "Ada Lovelace was born in 1815" "The Eiffel Tower is in Lyon"\n'
+               '  wikivectors page "Ada Lovelace"\n  wikivectors facts Tokyo\n  wikivectors tables "List of tallest buildings"\n'
+               '  wikivectors identify "Michael Jordan" --hint "professor"\n  wikivectors similar "Ada Lovelace"\n'
+               '  wikivectors changes --prefix "2026 in "\n\n'
                "No key: search and page work, 500 free tries an hour.\n" + GET_KEY,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("--version", action="version", version=f"wikivectors {__version__}")
-    sub = p.add_subparsers(dest="cmd", metavar="{search,answer,page,facts,tables,init,mcp}")
+    sub = p.add_subparsers(dest="cmd", metavar="{search,answer,check,page,facts,tables,identify,similar,changes,init,mcp}")
 
     def cmd(name, help_, what, nargs="+"):
         c = sub.add_parser(name, help=help_, description=help_)
@@ -486,14 +634,33 @@ def _parser():
     s.add_argument("-n", "--limit", type=int, help="how many (1-20; 5 without a key)")
     s.add_argument("--max-age-days", type=int, help="only pages edited in the last N days")
     cmd("answer", "a short answer that cites its paragraphs, or no answer (needs a key)", "QUESTION")
-    pg = cmd("page", "a page's opening paragraph (--full: every paragraph, needs a key)", "TITLE")
+    ck = cmd("check", "check 1-10 claims against Wikipedia in parallel (needs a key)", "CLAIM", nargs="*")
+    ck.add_argument("-c", "--claim", dest="claims", action="append", help="add a claim to check (repeatable, up to 10)")
+    ck.add_argument("--type", choices=("yes_no", "choice", "number", "text"), default="yes_no",
+                    help="answer type (default: yes_no)")
+    ck.add_argument("--option", dest="options", action="append", help="choice option (repeatable, for --type choice)")
+    pg = cmd("page", "a page's opening paragraph (--full or --as-of needs a key)", "TITLE")
     pg.add_argument("--full", action="store_true", help="every paragraph, by section")
+    pg.add_argument("--as-of", help="the page as it was on a date, e.g. 2020-06-01")
     f = cmd("facts", "a page's infobox as facts (needs a key)", "TITLE")
     f.add_argument("--as-of", help="the infobox as it was on a date, e.g. 2020-06-01")
     tb = cmd("tables", "a page's tables as columns and rows (needs a key)", "TITLE")
     tb.add_argument("--rows", type=int, default=20, help="rows to print per table (default 20; -1 for all, or use --json)")
     tb.add_argument("--table", type=int, help="only table N (1 is the first)")
     tb.add_argument("--csv", action="store_true", help="print one table as CSV (table 1 unless --table); the credit line goes to stderr")
+    id_ = cmd("identify", "find which Wikipedia page a name means (needs a key)", "NAME")
+    id_.add_argument("--hint", help="context clue, e.g. \"machine learning professor\"")
+    id_.add_argument("--kind", choices=("person", "organization"), help="narrow to person or organization")
+    sim = cmd("similar", "find pages most like a page or passage by meaning (needs a key)", "TITLE", nargs="*")
+    sim.add_argument("--passage-id", type=int, help="passage_id from a search result instead of a title")
+    sim.add_argument("-n", "--limit", type=int, help="how many similar pages (1-20)")
+    chg = cmd("changes", "recent Wikipedia edits in our index (needs a key)", "TITLE", nargs="*")
+    chg.add_argument("--page", dest="pages", action="append", help="watch specific page title (repeatable, up to 50)")
+    chg.add_argument("--prefix", help="match titles starting with PREFIX, e.g. \"2026 in \"")
+    chg.add_argument("--pattern", help="match titles with * wildcards, e.g. \"* in film\"")
+    chg.add_argument("--since", help="changes since an RFC3339 time or YYYY-MM-DD")
+    chg.add_argument("--after", type=int, help="page on after a change_id (next_after)")
+    chg.add_argument("-n", "--limit", type=int, help="how many changes (1-500, default 100)")
     sub.add_parser("init", help="configure WikiVectors MCP in your installed AI tools (17 tools supported)", add_help=False)
     sub.add_parser("mcp", help="run the stdio MCP server (for Claude Desktop, Cursor, VS Code, etc.)", add_help=False)
     p.commands = sub.choices

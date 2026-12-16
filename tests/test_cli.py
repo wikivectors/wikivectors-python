@@ -56,6 +56,42 @@ class Fake(BaseHTTPRequestHandler):
         elif "table=99" in self.path:
             self._reply(404, {"error": {"code": "table_not_found", "message": "Tokyo has 4 tables. "
                                         "Ask for table=1 to table=4, or leave table out to get them all."}})
+        elif self.path.startswith("/v1/changes"):
+            if "since=empty" in self.path:
+                return self._reply(200, {"changes": [], "next_after": 0, "request_id": "r1"})
+            self._reply(200, {
+                "changes": [
+                    {
+                        "change_id": 2298383,
+                        "page_id": 10,
+                        "title": "2026 in spaceflight",
+                        "kind": "edited",
+                        "changed_at": "2026-12-15T14:22:00Z",
+                        "url": "https://en.wikipedia.org/wiki/2026_in_spaceflight",
+                        "diff_url": "https://en.wikipedia.org/w/index.php?diff=1391370001&oldid=1391369000",
+                        "text_changed": True,
+                        "paragraphs": [
+                            {"kind": "added", "section": "March", "text": "The crewed test flight launched on March 14."},
+                            {"kind": "changed", "section": "Summary", "text": "Orbital launch count reached 42."},
+                            {"kind": "removed", "section": "Notes", "text": "Previously scheduled for February."},
+                            {"kind": "added", "section": "Extra", "text": "Fourth paragraph should be summarized."},
+                        ],
+                        "paragraphs_more": 2,
+                    },
+                    {
+                        "change_id": 2298380,
+                        "page_id": 11,
+                        "title": "Ada Lovelace",
+                        "kind": "moved",
+                        "old_title": "Augusta Ada King",
+                        "changed_at": "2026-12-15T12:00:00Z",
+                        "url": "https://en.wikipedia.org/wiki/Ada_Lovelace",
+                        "text_changed": False,
+                    },
+                ],
+                "next_after": 2298383,
+                "request_id": "r1",
+            })
         elif self.path.endswith("/facts"):
             self._reply(200, {"title": "Tokyo", "found": True, "status": "ok", "permalink": "https://en.wikipedia.org/w/index.php?oldid=33",
                               "infobox": {"type": "settlement", "facts": [
@@ -109,8 +145,90 @@ class Fake(BaseHTTPRequestHandler):
         if self.path == "/v1/search":
             self._reply(200, {"results": [PASSAGE]})
         elif self.path == "/v1/answer":
+            if "checks" in body:
+                checks_in = body["checks"]
+                out_checks = []
+                for i, c in enumerate(checks_in):
+                    q = c.get("question", "")
+                    t = c.get("type", "yes_no")
+                    if "Lyon" in q:
+                        out_checks.append({
+                            "name": c.get("name") or f"check_{i+1}",
+                            "question": q, "type": t, "answered": True,
+                            "value": False, "answer": "No",
+                            "detail": "The Eiffel Tower is in Paris [1].",
+                            "no_answer_reason": None,
+                            "sources": [dict(PASSAGE, ref=1)],
+                        })
+                    elif "unknown" in q:
+                        out_checks.append({
+                            "name": c.get("name") or f"check_{i+1}",
+                            "question": q, "type": t, "answered": False,
+                            "value": None, "answer": None, "detail": None,
+                            "no_answer_reason": "Wikipedia does not state this.",
+                            "sources": [],
+                        })
+                    elif t == "number":
+                        out_checks.append({
+                            "name": c.get("name") or f"check_{i+1}",
+                            "question": q, "type": t, "answered": True,
+                            "value": 1889, "answer": "1889",
+                            "detail": "Completed in 1889 [1].",
+                            "no_answer_reason": None,
+                            "sources": [dict(PASSAGE, ref=1)],
+                        })
+                    elif t == "choice":
+                        out_checks.append({
+                            "name": c.get("name") or f"check_{i+1}",
+                            "question": q, "type": t, "answered": True,
+                            "value": "Paris", "answer": "Paris",
+                            "detail": "Located in Paris [1].",
+                            "no_answer_reason": None,
+                            "sources": [dict(PASSAGE, ref=1)],
+                        })
+                    else:
+                        out_checks.append({
+                            "name": c.get("name") or f"check_{i+1}",
+                            "question": q, "type": t, "answered": True,
+                            "value": True if t == "yes_no" else "Ada Lovelace",
+                            "answer": "Yes" if t == "yes_no" else "Ada Lovelace",
+                            "detail": "Born in 1815 [1].",
+                            "no_answer_reason": None,
+                            "sources": [dict(PAGE, ref=1)],
+                        })
+                return self._reply(200, {
+                    "checks": out_checks,
+                    "answered": sum(1 for c in out_checks if c["answered"]),
+                    "searches_charged": 5 * len(out_checks),
+                    "mode": "fast",
+                    "request_id": "req_chk",
+                })
             self._reply(200, {"answer": "Koechlin and Nouguier", "detail": "They designed it [1].", "answered": True,
                               "sources": [dict(PASSAGE, ref=1)]})
+        elif self.path == "/v1/identify":
+            name = body.get("name", "")
+            if name == "NobodyHere":
+                return self._reply(200, {"query": body, "match": None, "sure": False, "candidates": [], "request_id": "r_id"})
+            sure = bool(body.get("hint"))
+            m = {
+                "page_id": 42, "title": "Michael I. Jordan",
+                "description": "American computer scientist and statistician",
+                "wikidata_id": "Q3308285", "is_person": True, "score": 0.95,
+                "why": ["hint match"], "text": "Michael Irwin Jordan is a professor at UC Berkeley.",
+                "url": "https://en.wikipedia.org/wiki/Michael_I._Jordan",
+                "permalink": "https://en.wikipedia.org/w/index.php?oldid=99",
+                "revision_id": 99, "license": "CC BY-SA 4.0",
+                "attribution": "Wikipedia contributors",
+            }
+            c2 = dict(m, page_id=43, title="Michael Jordan", description="American basketball player",
+                      permalink="https://en.wikipedia.org/w/index.php?oldid=100")
+            self._reply(200, {"query": body, "match": m, "sure": sure, "candidates": [m, c2], "request_id": "r_id"})
+        elif self.path == "/v1/similar":
+            src_title = body.get("title") or "Eiffel Tower"
+            src = {"page_id": 22, "title": src_title, "url": "https://en.wikipedia.org/wiki/Ada_Lovelace"}
+            if body.get("title") == "Lovelace":
+                src["redirected_from"] = "Lovelace"
+            self._reply(200, {"source": src, "results": [PASSAGE]})
         elif self.path == "/v1/pages":
             if body.get("titles") == ["Nope"]:
                 return self._reply(200, {"pages": [{"query": "Nope", "found": False}]})
@@ -174,37 +292,39 @@ class CliTest(unittest.TestCase):
             self.assertIn(f'Did you mean: wikivectors {cmd} "Tokyo"', err)
 
     def test_api_only_call_names_say_the_cli_has_no_such_command(self):
-        # `wikivectors similar "Ada Lovelace"` used to search "similar Ada Lovelace".
-        for word, method in (("similar", "similar"), ("identify", "identify"), ("titles", "titles"),
-                             ("changes", "changes"), ("checks", "checks")):
+        # `wikivectors titles "Ada Lovelace"` used to search "titles Ada Lovelace".
+        for word, method in (("titles", "titles"), ("watches", "watches")):
             code, out, err = self.run_cli(word, "Ada Lovelace", key="wv_live_x")
             self.assertEqual(code, 0, err)
             self.assertIn(f'Searched for "{word} Ada Lovelace"', err)
             self.assertIn(f"has no {word} command", err)
             self.assertIn(f"wv.{method}(", err)
             self.assertIn(f"https://wikivectors.com/docs#{word}", err)
+        code, out, err = self.run_cli("checks", "Ada Lovelace", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        self.assertIn('Did you mean: wikivectors check "Ada Lovelace"', err)
 
     def test_one_word_command_names_still_search_but_say_so(self):
-        # `wikivectors similar` or `wikivectors pages` alone searched with no word on why.
-        code, out, err = self.run_cli("similar", key="wv_live_x")
+        # `wikivectors titles` or `wikivectors pages` alone searched with no word on why.
+        code, out, err = self.run_cli("titles", key="wv_live_x")
         self.assertEqual(code, 0, err)
-        self.assertEqual(Fake.calls[-1]["body"], {"query": "similar"})
-        self.assertIn('Searched for "similar".', err)
-        self.assertIn("has no similar command", err)
+        self.assertEqual(Fake.calls[-1]["body"], {"query": "titles"})
+        self.assertIn('Searched for "titles".', err)
+        self.assertIn("has no titles command", err)
         code, out, err = self.run_cli("pages", key="wv_live_x")
         self.assertEqual(code, 0, err)
         self.assertIn('Searched for "pages".', err)
         self.assertIn("Did you mean: wikivectors page TITLE", err)
 
     def test_api_only_name_with_flags_says_use_the_sdk(self):
-        # `wikivectors changes --since 2026-12-01` said "unrecognized arguments: --since 2026-12-01".
-        code, out, err = self.run_cli("changes", "--since", "2026-12-01", key="wv_live_x")
+        # `wikivectors titles --prefix 2026` said "unrecognized arguments: --prefix 2026".
+        code, out, err = self.run_cli("titles", "--prefix", "2026", key="wv_live_x")
         self.assertEqual(code, 2)
         self.assertEqual(Fake.calls, [])
         self.assertNotIn("unrecognized arguments", err)
-        self.assertIn('no "changes" command', err)
-        self.assertIn("wv.changes(", err)
-        self.assertIn("https://wikivectors.com/docs#changes", err)
+        self.assertIn('no "titles" command', err)
+        self.assertIn("wv.titles(", err)
+        self.assertIn("https://wikivectors.com/docs#titles", err)
         code, out, err = self.run_cli("serch", "--limit", "3", "Tokyo", key="wv_live_x")
         self.assertEqual(code, 2)
         self.assertIn('no "serch" command', err)
@@ -248,13 +368,13 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn('-n is for search: wikivectors search "Tokyo" -n 3', err)
         code, out, err = self.run_cli("answer", "who won", "--as-of", "2020-01-01", key="wv_live_x")
-        self.assertIn('--as-of is for facts', err)
+        self.assertIn('--as-of is for page', err)
 
     def test_unknown_option_lists_the_commands_options(self):
         code, out, err = self.run_cli("page", "--bogus", "Tokyo", key="wv_live_x")
         self.assertEqual(code, 2)
         self.assertIn("wikivectors page: no option --bogus.", err)
-        self.assertIn("page options: --full, --json, --key KEY", err)
+        self.assertIn("page options: --as-of AS_OF, --full, --json, --key KEY", err)
         self.assertIn("wikivectors page --help", err)
         self.assertNotIn("Did you mean", err)
 
@@ -344,6 +464,159 @@ class CliTest(unittest.TestCase):
         self.assertIn("Ada was a mathematician.", out)
         self.run_cli("page", "Ada Lovelace", "--full", key="wv_live_x")
         self.assertEqual(Fake.calls[-1]["body"], {"titles": ["Ada Lovelace"], "full": True})
+        self.run_cli("page", "Joe Biden", "--as-of", "2020-06-01", key="wv_live_x")
+        self.assertEqual(Fake.calls[-1]["body"], {"titles": ["Joe Biden"], "as_of": "2020-06-01"})
+
+    def test_page_as_of_needs_a_key(self):
+        code, _, err = self.run_cli("page", "Joe Biden", "--as-of", "2020-06-01")
+        self.assertEqual(code, 2)
+        self.assertIn("needs a key", err)
+        self.assertIn("WIKIVECTORS_KEY", err)
+
+    def test_check_single_multi_types_validation_and_json(self):
+        code, out, err = self.run_cli("check", "Ada Lovelace was born in 1815", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.calls[-1]["path"], "/v1/answer")
+        self.assertEqual(Fake.calls[-1]["body"], {"checks": [{"question": "Ada Lovelace was born in 1815", "type": "yes_no"}]})
+        self.assertIn("[1] True — Ada Lovelace was born in 1815", out)
+        self.assertIn("Born in 1815 [1].", out)
+        self.assertIn("Sources:", out)
+
+        code, out, err = self.run_cli(
+            "check", "Ada Lovelace was born in 1815", "The Eiffel Tower is in Lyon",
+            key="wv_live_x",
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(Fake.calls[-1]["body"]["checks"]), 2)
+        self.assertIn("[1] True — Ada Lovelace was born in 1815", out)
+        self.assertIn("[2] False — The Eiffel Tower is in Lyon", out)
+
+        code, out, err = self.run_cli(
+            "check", "-c", "Eiffel Tower completion year", "-c", "unknown fact",
+            "--type", "number", key="wv_live_x",
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("[1] 1889 — Eiffel Tower completion year", out)
+        self.assertIn("[2] No answer (Wikipedia does not state this.) — unknown fact", out)
+
+        code, out, err = self.run_cli(
+            "check", "Which city?", "--type", "choice", "--option", "Paris", "--option", "Lyon",
+            key="wv_live_x",
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.calls[-1]["body"]["checks"][0]["options"], ["Paris", "Lyon"])
+        self.assertIn("[1] Paris — Which city?", out)
+
+        code, out, err = self.run_cli("check", "Which city?", "--type", "choice", "--option", "Paris", key="wv_live_x")
+        self.assertEqual(code, 2)
+        self.assertIn("at least 2 --option", err)
+
+        args = ["check"] + [f"claim {i} test" for i in range(11)]
+        code, _, err = self.run_cli(*args, key="wv_live_x")
+        self.assertEqual(code, 2)
+        self.assertIn("at most 10", err)
+
+        code, _, err = self.run_cli("check", key="wv_live_x")
+        self.assertEqual(code, 2)
+
+        code, out, _ = self.run_cli("check", "Ada Lovelace was born in 1815", "--json", key="wv_live_x")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["answered"], 1)
+
+    def test_identify_sure_ambiguous_nomatch_and_json(self):
+        code, out, err = self.run_cli(
+            "identify", "Michael Jordan", "--hint", "machine learning", "--kind", "person",
+            key="wv_live_x",
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.calls[-1]["path"], "/v1/identify")
+        self.assertEqual(Fake.calls[-1]["body"], {"name": "Michael Jordan", "hint": "machine learning", "kind": "person"})
+        self.assertIn("Michael I. Jordan (American computer scientist and statistician) [sure]", out)
+        self.assertIn("Wikidata: Q3308285", out)
+        self.assertIn("Other candidates:", out)
+        self.assertIn("Michael Jordan (American basketball player)", out)
+
+        code, out, _ = self.run_cli("identify", "Michael Jordan", key="wv_live_x")
+        self.assertEqual(code, 0)
+        self.assertIn("[ambiguous]", out)
+
+        code, out, _ = self.run_cli("identify", "NobodyHere", key="wv_live_x")
+        self.assertEqual(code, 0)
+        self.assertIn("NobodyHere: no match found.", out)
+
+        code, out, _ = self.run_cli("identify", "Michael Jordan", "--json", key="wv_live_x")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["match"]["title"], "Michael I. Jordan")
+
+    def test_similar_by_title_passage_id_validation_and_json(self):
+        code, out, err = self.run_cli("similar", "Lovelace", "-n", "3", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.calls[-1]["path"], "/v1/similar")
+        self.assertEqual(Fake.calls[-1]["body"], {"title": "Lovelace", "limit": 3})
+        self.assertIn("Similar to Lovelace (redirected from Lovelace)", out)
+        self.assertIn("[1] Eiffel Tower (Tower in Paris, France) › Origin", out)
+
+        code, out, err = self.run_cli("similar", "--passage-id", "42", "-n", "2", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.calls[-1]["body"], {"passage_id": 42, "limit": 2})
+
+        code, _, err = self.run_cli("similar", "Ada Lovelace", "--passage-id", "42", key="wv_live_x")
+        self.assertEqual(code, 2)
+        self.assertIn("not both", err)
+
+        code, _, err = self.run_cli("similar", key="wv_live_x")
+        self.assertEqual(code, 2)
+
+        code, out, _ = self.run_cli("similar", "Ada Lovelace", "--json", key="wv_live_x")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["source"]["title"], "Ada Lovelace")
+
+    def test_changes_no_args_filters_empty_and_json(self):
+        code, out, err = self.run_cli("changes", key="wv_live_x")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Fake.calls[-1]["path"], "/v1/changes")
+        self.assertIn("[1] 2026 in spaceflight (edited) — 2026-12-15 14:22", out)
+        self.assertIn("  + [March] The crewed test flight launched on March 14.", out)
+        self.assertIn("  ~ [Summary] Orbital launch count reached 42.", out)
+        self.assertIn("  - [Notes] Previously scheduled for February.", out)
+        self.assertIn("  (+3 more paragraphs)", out)
+        self.assertIn("[2] Ada Lovelace (moved, from Augusta Ada King) — 2026-12-15 12:00", out)
+        self.assertIn("  (no paragraph text changed)", out)
+        self.assertIn("Next page: --after 2298383", out)
+
+        code, out, err = self.run_cli(
+            "changes", "Ada Lovelace", "--page", "Tokyo", "--prefix", "2026 in ",
+            "--pattern", "* in film", "--since", "2026-12-15", "--after", "100", "-n", "5",
+            key="wv_live_x",
+        )
+        self.assertEqual(code, 0, err)
+        p = Fake.calls[-1]["path"]
+        self.assertIn("pages=Tokyo%7CAda+Lovelace", p)
+        self.assertIn("prefix=2026+in+", p)
+        self.assertIn("pattern=%2A+in+film", p)
+        self.assertIn("since=2026-12-15", p)
+        self.assertIn("after=100", p)
+        self.assertIn("limit=5", p)
+
+        code, out, _ = self.run_cli("changes", "--since", "empty", key="wv_live_x")
+        self.assertEqual(code, 0)
+        self.assertIn("No changes found.", out)
+
+        code, out, _ = self.run_cli("changes", "--json", key="wv_live_x")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["next_after"], 2298383)
+
+    def test_new_commands_need_a_key(self):
+        for argv in (
+            ("check", "Ada Lovelace was born in 1815"),
+            ("identify", "Michael Jordan"),
+            ("similar", "Ada Lovelace"),
+            ("changes",),
+        ):
+            code, _, err = self.run_cli(*argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIn("needs a key", err)
+            self.assertIn("WIKIVECTORS_KEY", err)
 
     def test_facts_groups_sections(self):
         code, out, _ = self.run_cli("facts", "Tokyo", key="wv_live_x")

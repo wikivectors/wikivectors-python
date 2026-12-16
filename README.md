@@ -45,11 +45,16 @@ With no key, `search` and `page` work: 500 free tries an hour. Set `WIKIVECTORS_
 
 ```bash
 wikivectors answer "who won the 2026 FIFA World Cup"  # short answer + its sources
+wikivectors check "Ada Lovelace was born in 1815" "The Eiffel Tower is in Lyon"  # 1-10 claims
 wikivectors facts Tokyo                              # the infobox, as label: value lines
 wikivectors facts "Joe Biden" --as-of 2020-06-01     # the infobox as it was that day
 wikivectors tables "List of tallest buildings"      # each table as columns and rows (--rows N per table)
 wikivectors tables Tokyo --table 2 --csv > t.csv    # one table as a CSV file
 wikivectors page "Ada Lovelace" --full               # every paragraph, by section
+wikivectors page "Joe Biden" --as-of 2020-06-01      # the page as it was that day
+wikivectors identify "Michael Jordan" --hint "professor"  # disambiguate a name
+wikivectors similar "Ada Lovelace" -n 5              # pages most like a page or --passage-id
+wikivectors changes --prefix "2026 in " -n 10        # recent Wikipedia edits in our index
 wikivectors search "arsenal head coach" -n 3 --max-age-days 30 --json
 ```
 
