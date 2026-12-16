@@ -449,8 +449,179 @@ class InitCommandTest(unittest.TestCase):
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("wikivectors init", r.stdout)
-        self.assertIn("openclaw", r.stdout)
-        self.assertIn("hermes", r.stdout)
+        for kw in ("openclaw", "hermes", "goose", "zed", "cline", ".zed/settings.json"):
+            self.assertIn(kw, r.stdout)
+
+    def test_auto_detects_goose_zed_and_cline_with_jsonc_and_oauth(self):
+        sb = Sandbox()
+        self.addCleanup(sb.cleanup)
+
+        goose_dir = (
+            sb.app_data / "Block" / "goose" / "config"
+            if sys.platform == "win32"
+            else sb.home / ".config" / "goose"
+        )
+        goose_dir.mkdir(parents=True)
+        goose_cfg = goose_dir / "config.yaml"
+        goose_cfg.write_text(
+            "GOOSE_PROVIDER: anthropic\nextensions:\n  developer:\n    enabled: true\n    type: builtin\n    name: developer\n",
+            encoding="utf-8",
+        )
+
+        zed_dir = sb.app_data / "Zed" if sys.platform == "win32" else sb.home / ".config" / "zed"
+        zed_dir.mkdir(parents=True)
+        zed_cfg = zed_dir / "settings.json"
+        zed_cfg.write_text(
+            "\n".join(
+                [
+                    "{",
+                    "  // Zed settings with JSONC comments and trailing commas",
+                    '  "theme": "One Dark",',
+                    '  "docs_url": "https://example.com/keep", /* keep URL intact */',
+                    '  "context_servers": {',
+                    '    "other": {',
+                    '      "url": "https://other.example/mcp",',
+                    "    },",
+                    "  },",
+                    "}",
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+        cline_dir = sb.home / ".cline" / "data" / "settings"
+        cline_dir.mkdir(parents=True)
+        cline_cfg = cline_dir / "cline_mcp_settings.json"
+        cline_cfg.write_text(
+            json.dumps({"mcpServers": {"existing": {"type": "streamableHttp", "url": "https://existing.example/mcp"}}}, indent=2),
+            encoding="utf-8",
+        )
+
+        code, out, err = run_init(["--json"], sb)
+        self.assertEqual(code, 0, err)
+        report = json.loads(out)
+        self.assertEqual(sorted(item["client"] for item in report["results"]), ["cline", "goose", "zed"])
+        for item in report["results"]:
+            self.assertEqual(item["status"], "configured", item["client"])
+
+        goose_yaml = goose_cfg.read_text(encoding="utf-8")
+        self.assertIn("GOOSE_PROVIDER: anthropic\n", goose_yaml)
+        self.assertIn("  developer:\n    enabled: true", goose_yaml)
+        self.assertIn(
+            '  wikivectors:\n    name: WikiVectors\n    type: streamable_http\n    uri: "https://wikivectors.com/mcp/connect"\n    enabled: true\n    timeout: 300',
+            goose_yaml,
+        )
+
+        zed_data = json.loads(zed_cfg.read_text(encoding="utf-8"))
+        self.assertEqual(zed_data["theme"], "One Dark")
+        self.assertEqual(zed_data["docs_url"], "https://example.com/keep")
+        self.assertEqual(zed_data["context_servers"]["other"], {"url": "https://other.example/mcp"})
+        self.assertEqual(zed_data["context_servers"]["wikivectors"], {"url": "https://wikivectors.com/mcp/connect"})
+
+        cline_data = json.loads(cline_cfg.read_text(encoding="utf-8"))
+        self.assertEqual(
+            cline_data["mcpServers"]["wikivectors"],
+            {
+                "type": "streamableHttp",
+                "url": "https://wikivectors.com/mcp/connect",
+                "disabled": False,
+                "autoApprove": [],
+            },
+        )
+
+    def test_key_keyless_workspace_force_and_overrides_for_goose_zed_cline(self):
+        sb = Sandbox()
+        self.addCleanup(sb.cleanup)
+
+        secret = "wv_live_secret_py_gzc_99"
+        custom_goose = sb.base / "custom-goose"
+        custom_cline = sb.base / "custom-cline" / "cline_mcp_settings.json"
+
+        code, out, err = run_init(
+            ["--client", "goose,zed,cline", "--key", secret, "--workspace"],
+            sb,
+            GOOSE_CONFIG_DIR=str(custom_goose),
+            CLINE_MCP_SETTINGS_PATH=str(custom_cline),
+        )
+        self.assertEqual(code, 0, err)
+        self.assertNotIn(secret, out)
+        self.assertNotIn(secret, err)
+
+        goose_yaml = (custom_goose / "config.yaml").read_text(encoding="utf-8")
+        self.assertEqual(
+            goose_yaml,
+            "extensions:\n  wikivectors:\n    name: WikiVectors\n    type: streamable_http\n"
+            f'    uri: "https://wikivectors.com/mcp"\n    headers:\n      Authorization: "Bearer {secret}"\n'
+            "    enabled: true\n    timeout: 300\n",
+        )
+
+        zed_ws = json.loads((sb.cwd / ".zed" / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            zed_ws["context_servers"]["wikivectors"],
+            {"url": "https://wikivectors.com/mcp", "headers": {"Authorization": f"Bearer {secret}"}},
+        )
+
+        cline_data = json.loads(custom_cline.read_text(encoding="utf-8"))
+        self.assertEqual(
+            cline_data["mcpServers"]["wikivectors"],
+            {
+                "type": "streamableHttp",
+                "url": "https://wikivectors.com/mcp",
+                "headers": {"Authorization": f"Bearer {secret}"},
+                "disabled": False,
+                "autoApprove": [],
+            },
+        )
+
+        # --keyless --force replaces all 3 cleanly
+        code2, _, err2 = run_init(
+            ["--client", "goose,zed,cline", "--keyless", "--workspace", "--force"],
+            sb,
+            GOOSE_CONFIG_DIR=str(custom_goose),
+            CLINE_MCP_SETTINGS_PATH=str(custom_cline),
+        )
+        self.assertEqual(code2, 0, err2)
+        goose_keyless = (custom_goose / "config.yaml").read_text(encoding="utf-8")
+        self.assertIn('X-WikiVectors-Keyless: "1"', goose_keyless)
+        self.assertNotIn(secret, goose_keyless)
+
+        zed_keyless = json.loads((sb.cwd / ".zed" / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            zed_keyless["context_servers"]["wikivectors"],
+            {"url": "https://wikivectors.com/mcp", "headers": {"X-WikiVectors-Keyless": "1"}},
+        )
+
+        cline_keyless = json.loads(custom_cline.read_text(encoding="utf-8"))
+        self.assertEqual(
+            cline_keyless["mcpServers"]["wikivectors"],
+            {
+                "type": "streamableHttp",
+                "url": "https://wikivectors.com/mcp",
+                "headers": {"X-WikiVectors-Keyless": "1"},
+                "disabled": False,
+                "autoApprove": [],
+            },
+        )
+
+    def test_detects_vscode_cline_global_storage(self):
+        sb = Sandbox()
+        self.addCleanup(sb.cleanup)
+
+        if sys.platform == "win32":
+            vs_dir = sb.app_data / "Code" / "User" / "globalStorage" / "saoudrizwan.claude-dev" / "settings"
+        elif sys.platform == "darwin":
+            vs_dir = sb.home / "Library" / "Application Support" / "Code" / "User" / "globalStorage" / "saoudrizwan.claude-dev" / "settings"
+        else:
+            vs_dir = sb.home / ".config" / "Code" / "User" / "globalStorage" / "saoudrizwan.claude-dev" / "settings"
+        vs_dir.mkdir(parents=True)
+
+        code, out, err = run_init(["--json"], sb)
+        self.assertEqual(code, 0, err)
+        report = json.loads(out)
+        self.assertEqual(len(report["results"]), 1)
+        self.assertEqual(report["results"][0]["client"], "cline")
+        self.assertEqual(report["results"][0]["path"], str(vs_dir / "cline_mcp_settings.json"))
+        self.assertEqual(report["results"][0]["status"], "configured")
 
 
 if __name__ == "__main__":

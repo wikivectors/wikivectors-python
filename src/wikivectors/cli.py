@@ -494,7 +494,7 @@ def _parser():
     tb.add_argument("--rows", type=int, default=20, help="rows to print per table (default 20; -1 for all, or use --json)")
     tb.add_argument("--table", type=int, help="only table N (1 is the first)")
     tb.add_argument("--csv", action="store_true", help="print one table as CSV (table 1 unless --table); the credit line goes to stderr")
-    sub.add_parser("init", help="configure WikiVectors MCP in your installed AI tools (14 tools supported)", add_help=False)
+    sub.add_parser("init", help="configure WikiVectors MCP in your installed AI tools (17 tools supported)", add_help=False)
     sub.add_parser("mcp", help="run the stdio MCP server (for Claude Desktop, Cursor, VS Code, etc.)", add_help=False)
     p.commands = sub.choices
     return p

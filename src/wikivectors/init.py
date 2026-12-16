@@ -22,12 +22,12 @@ Options:
   --client <list>   Only configure specific tools (comma-separated or repeated):
                     claude-code, claude-desktop, cursor, vscode, codex,
                     gemini-cli, opencode, pi, copilot-cli, openclaw,
-                    hermes, windsurf, kiro, lm-studio
+                    hermes, windsurf, kiro, goose, zed, cline, lm-studio
   --key <key>       Use an API key (default: one-click OAuth at /mcp/connect)
   --keyless         Use keyless free tries (search and pages, 500/hour, no login)
   --workspace       Write workspace-local config for VS Code (.vscode/mcp.json),
-                    OpenCode (opencode.json), Pi (.pi/mcp.json), and
-                    Kiro (.kiro/settings/mcp.json)
+                    OpenCode (opencode.json), Pi (.pi/mcp.json),
+                    Kiro (.kiro/settings/mcp.json), and Zed (.zed/settings.json)
   --force           Replace an existing wikivectors entry instead of skipping it
   --dry-run         Show what would change without writing any files
   --json            Print the result as JSON
@@ -59,6 +59,45 @@ def _stdio_entry(key=""):
 
 def _yaml_quote(value):
     return json.dumps(value, ensure_ascii=False)
+
+
+def _goose_config_path(ctx):
+    if ctx["goose_config_dir"]:
+        return os.path.join(ctx["goose_config_dir"], "config.yaml")
+    if ctx["platform"] == "win32":
+        app_data = ctx["app_data"] or os.path.join(ctx["home"], "AppData", "Roaming")
+        return os.path.join(app_data, "Block", "goose", "config", "config.yaml")
+    xdg = ctx["xdg_config"] or os.path.join(ctx["home"], ".config")
+    return os.path.join(xdg, "goose", "config.yaml")
+
+
+def _zed_global_path(ctx):
+    if ctx["platform"] == "win32":
+        app_data = ctx["app_data"] or os.path.join(ctx["home"], "AppData", "Roaming")
+        return os.path.join(app_data, "Zed", "settings.json")
+    xdg = ctx["xdg_config"] or os.path.join(ctx["home"], ".config")
+    return os.path.join(xdg, "zed", "settings.json")
+
+
+def _vscode_cline_settings_path(ctx):
+    if ctx["platform"] == "darwin":
+        base = os.path.join(ctx["home"], "Library", "Application Support")
+    elif ctx["platform"] == "win32":
+        base = ctx["app_data"] or os.path.join(ctx["home"], "AppData", "Roaming")
+    else:
+        base = ctx["xdg_config"] or os.path.join(ctx["home"], ".config")
+    return os.path.join(
+        base, "Code", "User", "globalStorage", "saoudrizwan.claude-dev", "settings", "cline_mcp_settings.json"
+    )
+
+
+def _cline_config_path(ctx):
+    if ctx["cline_settings_path"]:
+        return ctx["cline_settings_path"]
+    vs_path = _vscode_cline_settings_path(ctx)
+    if os.path.exists(os.path.dirname(vs_path)) or os.path.exists(vs_path):
+        return vs_path
+    return os.path.join(ctx["home"], ".cline", "data", "settings", "cline_mcp_settings.json")
 
 
 CLIENTS = [
@@ -369,6 +408,113 @@ CLIENTS = [
         ),
     },
     {
+        "id": "goose",
+        "name": "Goose",
+        "format": "yaml",
+        "section_key": "extensions",
+        "config_path": _goose_config_path,
+        "detect": lambda ctx: os.path.exists(os.path.dirname(_goose_config_path(ctx))),
+        "build_yaml_lines": lambda mode, key, base: (
+            [
+                "wikivectors:",
+                "  name: WikiVectors",
+                "  type: streamable_http",
+                f"  uri: {_yaml_quote(f'{base}/mcp')}",
+                "  headers:",
+                '    X-WikiVectors-Keyless: "1"',
+                "  enabled: true",
+                "  timeout: 300",
+            ]
+            if mode == "keyless"
+            else [
+                "wikivectors:",
+                "  name: WikiVectors",
+                "  type: streamable_http",
+                f"  uri: {_yaml_quote(f'{base}/mcp')}",
+                "  headers:",
+                f"    Authorization: {_yaml_quote(f'Bearer {key}')}",
+                "  enabled: true",
+                "  timeout: 300",
+            ]
+            if mode == "key"
+            else [
+                "wikivectors:",
+                "  name: WikiVectors",
+                "  type: streamable_http",
+                f"  uri: {_yaml_quote(f'{base}/mcp/connect')}",
+                "  enabled: true",
+                "  timeout: 300",
+            ]
+        ),
+        "next_step": lambda mode: (
+            "Start Goose (or open Extensions in Goose Desktop) and approve the one-time email sign-in."
+            if mode == "oauth"
+            else "Restart Goose (or run `goose session`)."
+        ),
+    },
+    {
+        "id": "zed",
+        "name": "Zed",
+        "format": "json",
+        "server_path": ["context_servers"],
+        "config_path": lambda ctx: (
+            os.path.join(ctx["cwd"], ".zed", "settings.json") if ctx["workspace"] else _zed_global_path(ctx)
+        ),
+        "detect": lambda ctx: (ctx["workspace"] and os.path.exists(os.path.join(ctx["cwd"], ".zed")))
+        or os.path.exists(os.path.dirname(_zed_global_path(ctx))),
+        "build_entry": lambda mode, key, base: (
+            {"url": f"{base}/mcp", "headers": {"X-WikiVectors-Keyless": "1"}}
+            if mode == "keyless"
+            else {"url": f"{base}/mcp", "headers": {"Authorization": f"Bearer {key}"}}
+            if mode == "key"
+            else {"url": f"{base}/mcp/connect"}
+        ),
+        "next_step": lambda mode: (
+            "Open Zed (Settings -> AI -> MCP Servers) and approve the one-time email sign-in."
+            if mode == "oauth"
+            else "Open Zed and check Settings -> AI -> MCP Servers."
+        ),
+    },
+    {
+        "id": "cline",
+        "name": "Cline",
+        "format": "json",
+        "server_path": ["mcpServers"],
+        "config_path": _cline_config_path,
+        "detect": lambda ctx: (bool(ctx["cline_settings_path"]) and os.path.exists(ctx["cline_settings_path"]))
+        or os.path.exists(os.path.dirname(_vscode_cline_settings_path(ctx)))
+        or os.path.exists(os.path.join(ctx["home"], ".cline")),
+        "build_entry": lambda mode, key, base: (
+            {
+                "type": "streamableHttp",
+                "url": f"{base}/mcp",
+                "headers": {"X-WikiVectors-Keyless": "1"},
+                "disabled": False,
+                "autoApprove": [],
+            }
+            if mode == "keyless"
+            else {
+                "type": "streamableHttp",
+                "url": f"{base}/mcp",
+                "headers": {"Authorization": f"Bearer {key}"},
+                "disabled": False,
+                "autoApprove": [],
+            }
+            if mode == "key"
+            else {
+                "type": "streamableHttp",
+                "url": f"{base}/mcp/connect",
+                "disabled": False,
+                "autoApprove": [],
+            }
+        ),
+        "next_step": lambda mode: (
+            "Open Cline (MCP Servers -> Authorize OAuth, or run `cline mcp`) to sign in once."
+            if mode == "oauth"
+            else "Reload Cline's MCP Servers panel (or run `cline mcp`)."
+        ),
+    },
+    {
         "id": "lm-studio",
         "name": "LM Studio",
         "format": "json",
@@ -448,6 +594,76 @@ def _write_text(file_path, text):
         fh.write(text)
 
 
+def _strip_jsonc(raw):
+    no_comments = []
+    in_string = False
+    escaped = False
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if in_string:
+            no_comments.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            no_comments.append(ch)
+            i += 1
+        elif ch == "/" and i + 1 < n and raw[i + 1] == "/":
+            i += 2
+            while i < n and raw[i] != "\n":
+                i += 1
+        elif ch == "/" and i + 1 < n and raw[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (raw[i] == "*" and raw[i + 1] == "/"):
+                i += 1
+            i += 2
+        else:
+            no_comments.append(ch)
+            i += 1
+
+    cleaned = "".join(no_comments)
+    out = []
+    in_string = False
+    escaped = False
+    i = 0
+    m = len(cleaned)
+    while i < m:
+        ch = cleaned[i]
+        if in_string:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+        elif ch == ",":
+            j = i + 1
+            while j < m and cleaned[j].isspace():
+                j += 1
+            if j < m and cleaned[j] in ("}", "]"):
+                i += 1
+                continue
+            out.append(ch)
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _merge_json_config(file_path, server_path, entry, force=False, dry_run=False):
     cfg = {}
     exists = os.path.exists(file_path)
@@ -457,7 +673,10 @@ def _merge_json_config(file_path, server_path, entry, force=False, dry_run=False
             try:
                 cfg = json.loads(raw)
             except json.JSONDecodeError as exc:
-                return {"status": "error", "reason": f"Invalid JSON in {file_path}: {exc}"}
+                try:
+                    cfg = json.loads(_strip_jsonc(raw))
+                except json.JSONDecodeError:
+                    return {"status": "error", "reason": f"Invalid JSON in {file_path}: {exc}"}
             if not isinstance(cfg, dict):
                 return {"status": "error", "reason": f"{file_path} does not contain a JSON object."}
 
@@ -658,6 +877,8 @@ def run_init(argv, env=None, cwd=None, platform=None, stdout=None, stderr=None):
         "openclaw_state_dir": env.get("OPENCLAW_STATE_DIR", ""),
         "openclaw_config": env.get("OPENCLAW_CONFIG_PATH", ""),
         "hermes_home": env.get("HERMES_HOME", ""),
+        "goose_config_dir": env.get("GOOSE_CONFIG_DIR", ""),
+        "cline_settings_path": env.get("CLINE_MCP_SETTINGS_PATH", ""),
         "cwd": cwd,
         "platform": platform,
         "workspace": opts["workspace"],
