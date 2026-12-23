@@ -10,14 +10,14 @@ We tested each one. Full method and data in the linked guides.
 |---|---|---|
 | **Out-of-date knowledge.** The model doesn't know what happened after its cutoff. | AI alone: **0 of 15** questions about 2026 right | **15 of 15**. Wikipedia edits reach us within the hour. ([test](https://wikivectors.com/guides/llm-knowledge-cutoff)) |
 | **Wrong on hard facts.** Little-known facts get made up or missed. | With Wikipedia's own search: **3 to 6 of 15** right | **15 of 15** ([test](https://wikivectors.com/guides/ground-llm-in-wikipedia)) |
-| **Web search costs too much.** Most questions don't need the whole web. | Web search (Exa) + model: **$7.18** per 1,000 questions | **$2.09**, 71% less, 43 of 45 right vs 45 ([test](https://wikivectors.com/guides/web-search-vs-wikipedia-for-llms)) |
+| **Web search costs too much.** Most questions don't need the whole web. | Web search (Exa) + model: **$7.18** per 1,000 questions | **$1.09**, 85% less, 43 of 45 right vs 45 ([test](https://wikivectors.com/guides/web-search-vs-wikipedia-for-llms)) |
 
 - **Finds by meaning.** Ask in plain words; exact names still come first.
 - **Ready to cite.** Every result has the link, the page version and the license line.
 - **Never stale.** Edits on Wikipedia show up within the hour.
 - **One package, many ways in.** Python client, a terminal command, zero-dependency tools for OpenAI / Anthropic / Gemini, and native integrations for LangChain, LlamaIndex, CrewAI, OpenAI Agents SDK, smolagents, Pydantic AI, Google ADK, AWS Strands Agents, Agno, Microsoft Agent Framework, AutoGen, Haystack, DSPy, LiveKit Agents, Pipecat, Claude Agent SDK, and CAMEL-AI.
 
-**Free:** 1,000 searches a month, no card ([get a key](https://wikivectors.com/account)). Then $2 per 1,000, no subscription. [Try it in the browser](https://wikivectors.com/#try) with no key · [Docs](https://wikivectors.com/docs)
+**Free:** 1,000 searches a month, no card ([get a key](https://wikivectors.com/account)). Then $1 per 1,000, no subscription. [Try it in the browser](https://wikivectors.com/#try) with no key · [Docs](https://wikivectors.com/docs)
 
 ## Install
 
@@ -61,6 +61,7 @@ wikivectors watches                                  # list, add, or delete page
 wikivectors watches add "Ada Lovelace" --callback https://example.com/hook
 wikivectors search "arsenal head coach" -n 3 --max-age-days 30 --json
 wikivectors search "capital of Australia" -n 5 --no-rerank --one-per-page
+wikivectors search "capital of Australia" -n 5 --no-deep --max-chars 1500
 ```
 
 For scripts: exit code 0 = found, 1 = the API said no or no such page (the message on stderr says what to try), 2 = a key is needed or the command is wrong.
@@ -83,6 +84,7 @@ for p in wv.search("who won the 2026 FIFA World Cup", limit=3):
 ```python
 wv.search("who is the manager of Arsenal", max_age_days=30)  # only pages edited in the last 30 days
 wv.search("capital of Australia", limit=5, rerank=False, one_per_page=True)  # faster hybrid, 1 per page
+wv.search("capital of Australia", limit=5, deep=False, max_chars=1500)  # fast mode, capped text budget
 wv.answer("who won the 2026 FIFA World Cup")       # short answer + sources, or answered=False
 wv.checks({"alive": "Is Ada Lovelace alive?"}, type="yes_no")  # many typed questions in one call, each cited
 wv.checks([{"name": "born", "question": "Year Ada Lovelace was born?", "type": "number"}])  # value 1815
