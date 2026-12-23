@@ -178,6 +178,10 @@ class ClientTest(unittest.TestCase):
         self.wv.search("capital of Australia")
         self.assertEqual(self.last()["body"], {"query": "capital of Australia"})
 
+    def test_search_deep_and_max_chars(self):
+        self.wv.search("capital of Australia", deep=False, max_chars=1200)
+        self.assertEqual(self.last()["body"], {"query": "capital of Australia", "deep": False, "max_chars": 1200})
+
     def test_answer_with_and_without_options(self):
         self.assertEqual(self.wv.answer("who won")["answer"], "Spain")
         self.assertEqual(self.last()["body"], {"query": "who won"})
